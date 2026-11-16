@@ -1,4 +1,5 @@
 import { ShipRole, ShipEntity } from '../types';
+import { getFactionDoctrine } from './factions/factionRegistry';
 
 export interface ShipKinematicsSpec {
   role: ShipRole;
@@ -44,12 +45,21 @@ export const SHIP_KINEMATICS: Record<string, ShipKinematicsSpec> = {
   },
   CRUISER: {
     role: 'CRUISER',
-    navalAbbr: 'CL',
-    className: 'Light Cruiser',
-    maxSpeed: 1200.0,
-    cruiseSpeed: 800.0,
-    acceleration: 260.0,
-    angularSlewRate: 25.0,
+    navalAbbr: 'CR',
+    className: 'Garn Line Cruiser',
+    maxSpeed: 1080.0,
+    cruiseSpeed: 740.0,
+    acceleration: 225.0,
+    angularSlewRate: 21.0,
+  },
+  GARN_CRUISER: {
+    role: 'CRUISER',
+    navalAbbr: 'CR',
+    className: 'Garn Line Cruiser',
+    maxSpeed: 1080.0,
+    cruiseSpeed: 740.0,
+    acceleration: 225.0,
+    angularSlewRate: 21.0,
   },
   HEAVY_CRUISER: {
     role: 'HEAVY_CRUISER',
@@ -78,6 +88,15 @@ export const SHIP_KINEMATICS: Record<string, ShipKinematicsSpec> = {
     acceleration: 110.0,
     angularSlewRate: 10.0,
   },
+  CARRIER: {
+    role: 'CARRIER',
+    navalAbbr: 'CV',
+    className: 'Fleet Carrier',
+    maxSpeed: 680.0,
+    cruiseSpeed: 470.0,
+    acceleration: 115.0,
+    angularSlewRate: 10.0,
+  },
   DREADNOUGHT: {
     role: 'DREADNOUGHT',
     navalAbbr: 'DN',
@@ -85,6 +104,15 @@ export const SHIP_KINEMATICS: Record<string, ShipKinematicsSpec> = {
     maxSpeed: 500.0,
     cruiseSpeed: 350.0,
     acceleration: 80.0,
+    angularSlewRate: 7.0,
+  },
+  SUPER_CARRIER: {
+    role: 'SUPER_CARRIER',
+    navalAbbr: 'CVF',
+    className: 'Super-Carrier',
+    maxSpeed: 520.0,
+    cruiseSpeed: 360.0,
+    acceleration: 85.0,
     angularSlewRate: 7.0,
   },
   CITY_SHIP: {
@@ -195,8 +223,11 @@ export function getShipKinematics(roleOrKey: string): ShipKinematicsSpec {
       return SHIP_KINEMATICS.DESTROYER;
     case 'CL':
     case 'LIGHT_CRUISER':
-    case 'CRUISER':
       return SHIP_KINEMATICS.LIGHT_CRUISER;
+    case 'CR':
+    case 'CRUISER':
+    case 'GARN_CRUISER':
+      return SHIP_KINEMATICS.CRUISER;
     case 'CH':
     case 'HEAVY_CRUISER':
       return SHIP_KINEMATICS.HEAVY_CRUISER;
@@ -206,9 +237,17 @@ export function getShipKinematics(roleOrKey: string): ShipKinematicsSpec {
     case 'BB':
     case 'BATTLESHIP':
       return SHIP_KINEMATICS.BATTLESHIP;
+    case 'CV':
+    case 'CVE':
+    case 'CARRIER':
+    case 'ESCORT_CARRIER':
+      return SHIP_KINEMATICS.CARRIER;
     case 'DN':
     case 'DREADNOUGHT':
       return SHIP_KINEMATICS.DREADNOUGHT;
+    case 'CVF':
+    case 'SUPER_CARRIER':
+      return SHIP_KINEMATICS.SUPER_CARRIER;
     case 'CS':
     case 'CITY_SHIP':
       return SHIP_KINEMATICS.CITY_SHIP;
@@ -230,19 +269,55 @@ export function getShipKinematics(roleOrKey: string): ShipKinematicsSpec {
     case 'BLD':
     case 'BUILDER':
       return SHIP_KINEMATICS.BUILDER;
+    case 'COL':
+    case 'COLLIER':
+      return SHIP_KINEMATICS.COLLIER;
+    case 'TNK':
+    case 'TANKER':
+      return SHIP_KINEMATICS.TANKER;
+    case 'REP':
+    case 'REP_SHIP':
+    case 'REPAIR':
+      return SHIP_KINEMATICS.REPAIR;
+    case 'SCP':
+    case 'SALVAGER':
+    case 'SCRAP':
+      return SHIP_KINEMATICS.SCRAP;
     default:
       return SHIP_KINEMATICS.FRIGATE;
   }
 }
 
 /**
- * Applies kinematic specifications to a ship entity.
+ * Applies kinematic specifications to a ship entity, automatically preserving faction speed/acceleration modifiers.
  */
-export function applyShipKinematics(ship: Partial<ShipEntity>, role: string): void {
+export function applyShipKinematics(ship: Partial<ShipEntity>, role: string, explicitFactionId?: string): void {
   const kin = getShipKinematics(role);
-  ship.maxSpeed = kin.maxSpeed;
-  ship.cruiseSpeed = kin.cruiseSpeed;
-  ship.acceleration = kin.acceleration;
+  const facId = explicitFactionId || ship.proxyFaction || ship.factionId;
+  let speedMult = 1.0;
+  let accelMult = 1.0;
+
+  if (facId && facId !== 'PIRATE' && !ship.isPirate) {
+    const fMods = getFactionDoctrine(facId).modifiers;
+    const isCivilian =
+      role === 'MINER' ||
+      role === 'MN' ||
+      role === 'BUILDER' ||
+      role === 'BLD' ||
+      role === 'COLLIER' ||
+      role === 'TANKER' ||
+      role === 'REPAIR' ||
+      role === 'REP_SHIP' ||
+      role === 'SCRAP' ||
+      role === 'SALVAGER';
+    speedMult = isCivilian ? (fMods.civilianSpeedMult ?? fMods.speedMult) : fMods.speedMult;
+    accelMult = isCivilian ? (fMods.civilianSpeedMult ?? fMods.accelMult) : fMods.accelMult;
+  }
+
+  ship.baseMaxSpeed = kin.maxSpeed;
+  ship.maxSpeed = Math.round(kin.maxSpeed * speedMult);
+  ship.cruiseSpeed = Math.round(kin.cruiseSpeed * speedMult);
+  ship.acceleration = Math.round(kin.acceleration * accelMult);
   ship.angularSlewRate = kin.angularSlewRate;
 }
 

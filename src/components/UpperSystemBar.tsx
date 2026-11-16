@@ -4,7 +4,6 @@ import {
   Play,
   Pause,
   Sliders,
-  FileCode,
   Settings,
   RotateCcw,
   ChevronDown,
@@ -18,7 +17,6 @@ import { HUDOverlay } from './HUDOverlay';
 interface UpperSystemBarProps {
   engine: SimulationEngine;
   onOpenTestBench: () => void;
-  onOpenCodeInspector: () => void;
   onOpenSettings: () => void;
   onResetScenario: () => void;
   onOpenResearchModal?: () => void;
@@ -40,10 +38,16 @@ function formatCompactResource(val: number): string {
   return Math.round(val).toLocaleString();
 }
 
+function formatNeridiumResource(val: number): string {
+  if (val < 10_000 && Math.abs(val - Math.round(val)) > 0.001) {
+    return val.toFixed(1);
+  }
+  return formatCompactResource(val);
+}
+
 export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
   engine,
   onOpenTestBench,
-  onOpenCodeInspector,
   onOpenSettings,
   onResetScenario,
   onOpenResearchModal,
@@ -94,13 +98,20 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
   const hq = engine.getHQ();
   const hqResources = engine.getHQResources();
 
-  // Dynamic Delta Calculations
+  // Dynamic Delta Calculations (zero-allocation count)
   const isRefining = hq?.refineryActive && hqResources.ore >= 1;
-  const activeUnloadingMiners = (engine.ships ?? []).filter(
-    (s) => s && s.role === 'MINER' && (s as any).minerState === 'STATE_OFFLOAD'
-  );
-  const isMiningOffload = activeUnloadingMiners.length > 0;
-  const oreDeltaRate = (isMiningOffload ? activeUnloadingMiners.length * 250 : 0) - (isRefining ? 30 : 0);
+  let activeUnloadingCount = 0;
+  const shipsList = engine.ships;
+  if (shipsList) {
+    for (let i = 0; i < shipsList.length; i++) {
+      const s = shipsList[i];
+      if (s && s.role === 'MINER' && (s as any).minerState === 'STATE_OFFLOAD') {
+        activeUnloadingCount++;
+      }
+    }
+  }
+  const isMiningOffload = activeUnloadingCount > 0;
+  const oreDeltaRate = (isMiningOffload ? activeUnloadingCount * 250 : 0) - (isRefining ? 30 : 0);
   const metDeltaRate = isRefining ? 15.6 : 0;
   const orgDeltaRate = isRefining ? 14.4 : 0;
 
@@ -228,7 +239,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
         <div
           id="res-silo-ore"
           className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 bg-slate-900/90 hover:bg-slate-900 border border-amber-500/40 hover:border-amber-400/70 rounded shadow-sm transition group cursor-default"
-          title={`Raw Asteroid Ore: ${Math.round(hqResources?.ore ?? 0).toLocaleString()} / ${(hqResources?.maxOre ?? 16000).toLocaleString()}\nCapacity: 16,000 units\nRefinery Input: 30 Ore/s`}
+          title={`Raw Asteroid Ore: ${Math.round(hqResources?.ore ?? 0).toLocaleString()} / ${(hqResources?.maxOre ?? 16000).toLocaleString()}\nCapacity: ${(hqResources?.maxOre ?? 16000).toLocaleString()} units\nRefinery Input: 30 Ore/s`}
         >
           <OreIcon className="w-3.5 h-3.5 flex-shrink-0 group-hover:scale-110 transition-transform" />
           <div className="flex items-baseline gap-0.5">
@@ -236,7 +247,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
               {formatCompactResource(hqResources?.ore ?? 0)}
             </span>
             <span className="text-slate-500 font-normal text-[9px] hidden md:inline">
-              /16K
+              /{formatCompactResource(hqResources?.maxOre ?? 16000)}
             </span>
           </div>
           {oreDeltaRate !== 0 && (
@@ -256,7 +267,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
         <div
           id="res-silo-metallic"
           className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 bg-slate-900/90 hover:bg-slate-900 border border-sky-500/40 hover:border-sky-400/70 rounded shadow-sm transition group cursor-default"
-          title={`Refined Metallic Alloys: ${Math.round(hqResources?.metallic ?? 0).toLocaleString()} / ${(hqResources?.maxMetallic ?? 100000).toLocaleString()}\nCapacity: 100,000 units\nUsed for Hull & Shipyard Construction`}
+          title={`Refined Metallic Alloys: ${Math.round(hqResources?.metallic ?? 0).toLocaleString()} / ${(hqResources?.maxMetallic ?? 100000).toLocaleString()}\nCapacity: ${(hqResources?.maxMetallic ?? 100000).toLocaleString()} units\nUsed for Hull & Shipyard Construction`}
         >
           <MetalIcon className="w-3.5 h-3.5 flex-shrink-0 group-hover:scale-110 transition-transform" />
           <div className="flex items-baseline gap-0.5">
@@ -264,7 +275,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
               {formatCompactResource(hqResources?.metallic ?? 0)}
             </span>
             <span className="text-slate-500 font-normal text-[9px] hidden md:inline">
-              /100K
+              /{formatCompactResource(hqResources?.maxMetallic ?? 100000)}
             </span>
           </div>
           {metDeltaRate > 0 && (
@@ -278,7 +289,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
         <div
           id="res-silo-organic"
           className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 bg-slate-900/90 hover:bg-slate-900 border border-emerald-500/40 hover:border-emerald-400/70 rounded shadow-sm transition group cursor-default"
-          title={`Refined Organic Hydrocarbons: ${Math.round(hqResources?.organic ?? 0).toLocaleString()} / ${(hqResources?.maxOrganic ?? 100000).toLocaleString()}\nCapacity: 100,000 units\nUsed for Crew Habitats & Bio-Polymers`}
+          title={`Refined Organic Hydrocarbons: ${Math.round(hqResources?.organic ?? 0).toLocaleString()} / ${(hqResources?.maxOrganic ?? 100000).toLocaleString()}\nCapacity: ${(hqResources?.maxOrganic ?? 100000).toLocaleString()} units\nUsed for Crew Habitats & Bio-Polymers`}
         >
           <OrganicsIcon className="w-3.5 h-3.5 flex-shrink-0 group-hover:scale-110 transition-transform" />
           <div className="flex items-baseline gap-0.5">
@@ -286,7 +297,7 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
               {formatCompactResource(hqResources?.organic ?? 0)}
             </span>
             <span className="text-slate-500 font-normal text-[9px] hidden md:inline">
-              /100K
+              /{formatCompactResource(hqResources?.maxOrganic ?? 100000)}
             </span>
           </div>
           {orgDeltaRate > 0 && (
@@ -300,15 +311,15 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
         <div
           id="res-silo-neridium"
           className="flex items-center gap-1 px-1.5 sm:px-2 py-0.5 bg-slate-900/90 hover:bg-slate-900 border border-purple-500/40 hover:border-purple-400/70 rounded shadow-sm transition group cursor-default"
-          title={`Refined Neridium Crystals: ${Math.round(hqResources?.neridium ?? 0).toLocaleString()} / ${(hqResources?.maxNeridium ?? 1000).toLocaleString()}\nRare Strategic Material for Capital Warships`}
+          title={`Refined Neridium Crystals: ${formatNeridiumResource(hqResources?.neridium ?? 0)} / ${(hqResources?.maxNeridium ?? 1000).toLocaleString()}\nRare Strategic Material for Warships`}
         >
           <NeridiumIcon className="w-3.5 h-3.5 flex-shrink-0 group-hover:scale-110 transition-transform" />
           <div className="flex items-baseline gap-0.5">
             <span className="text-purple-200 font-bold font-mono text-[11px]">
-              {formatCompactResource(hqResources?.neridium ?? 0)}
+              {formatNeridiumResource(hqResources?.neridium ?? 0)}
             </span>
             <span className="text-slate-500 font-normal text-[9px] hidden md:inline">
-              /1K
+              /{formatCompactResource(hqResources?.maxNeridium ?? 1000)}
             </span>
           </div>
         </div>
@@ -349,17 +360,6 @@ export const UpperSystemBar: React.FC<UpperSystemBarProps> = ({
         >
           <Sliders className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
           <span className="hidden xl:inline text-[11px]">Scenarios</span>
-        </button>
-
-        {/* Code / UE5 Schemas Trigger */}
-        <button
-          id="btn-nav-code"
-          onClick={onOpenCodeInspector}
-          className="flex items-center gap-1 px-2 py-1 bg-indigo-950/40 hover:bg-indigo-900/60 border border-indigo-500/40 rounded text-indigo-200 text-xs transition cursor-pointer"
-          title="Python Script & Unreal C++ Schemas"
-        >
-          <FileCode className="w-3.5 h-3.5 text-indigo-400 flex-shrink-0" />
-          <span className="hidden xl:inline text-[11px]">Code</span>
         </button>
 
         {/* Diplomacy Matrix Trigger */}

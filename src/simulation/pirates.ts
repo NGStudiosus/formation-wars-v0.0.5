@@ -11,11 +11,31 @@ import {
 import { SeededRNG, getPlanetaryGravityWellRadius } from './solarSystem';
 import { K_SCALE } from './systemConstants';
 import { initNPCPatrolState, DEFAULT_BELT_PATROL_RADIUS } from './npcController';
-import { SHIP_PROTOTYPES, ShipPrototypeDefinition } from './shipPrototypes';
-import { clampAngularSlew } from './kinematics';
-import { FACTION_REGISTRY } from './factions/factionRegistry';
+import { SHIP_PROTOTYPES, ShipPrototypeDefinition, applyShipArmament } from './shipPrototypes';
+import { clampAngularSlew, applyShipKinematics } from './kinematics';
+import { FACTION_REGISTRY, getFactionDoctrine } from './factions/factionRegistry';
+import { applyHQDefinitionToShip, getDefaultHQForFaction } from './hqRegistry';
 
 export { SHIP_PROTOTYPES, type ShipPrototypeDefinition };
+
+function resolveSovereignHullClass(shipClass: string, factionId: FactionId): string {
+  if (factionId === 'GARN' && (shipClass === 'LIGHT_CRUISER' || shipClass === 'HEAVY_CRUISER' || shipClass === 'CL' || shipClass === 'CH')) {
+    return 'GARN_CRUISER';
+  }
+  if (factionId === 'YESTIRI' && (shipClass === 'FRIGATE' || shipClass === 'FG')) {
+    return 'DESTROYER';
+  }
+  if (factionId === 'LIAAL') {
+    if (shipClass === 'FRIGATE' || shipClass === 'FG' || shipClass === 'DESTROYER' || shipClass === 'DD') {
+      return 'LIAAL_LIGHT';
+    }
+    if (shipClass === 'LIGHT_CRUISER' || shipClass === 'HEAVY_CRUISER' || shipClass === 'CRUISER' || shipClass === 'CL' || shipClass === 'CH') {
+      return 'LIAAL_MEDIUM';
+    }
+    return 'LIAAL_HEAVY';
+  }
+  return shipClass;
+}
 
 /**
  * Creates an autonomous hostile/pirate naval entity bound to prototypes with patrol anchor binding
@@ -32,13 +52,15 @@ export function createHostileShip(
 ): ShipEntity {
   const isPirate = faction === 'PIRATE' || factionId === 'PIRATE' || id.includes('pirate');
   const effectiveFactionId = isPirate ? ('PIRATE' as const) : (factionId || 'KOVAK');
+  const resolvedClass = isPirate
+    ? shipClass
+    : resolveSovereignHullClass(shipClass, effectiveFactionId as FactionId);
   const facMeta = isPirate ? null : FACTION_REGISTRY[effectiveFactionId as FactionId];
   const factionNamePrefix = isPirate ? 'Corsair' : (facMeta ? facMeta.name : 'Imperial');
-  const proto = SHIP_PROTOTYPES[shipClass] || SHIP_PROTOTYPES['FRIGATE'];
+  const proto = SHIP_PROTOTYPES[resolvedClass] || SHIP_PROTOTYPES['FRIGATE'];
 
   // Balance Tuning:
-  // Pirate/Defender ships deal an ok amount of damage (65 dmg torpedoes) but cannot take much in return (fragile glass hulls, paper shields).
-  // 3 Kovak frigates and a destroyer (10 missile tubes total, 160 dmg/mssl) can destroy 6-7 pirate/defender NPCs with ~90% certainty.
+  // Pirate/Defender ships deal 65 dmg torpedoes with fragile hulls & shields so 3 Kovak FG + 1 DD clear 6-7 pirates at >90% certainty.
   let hp: number;
   let shield: number;
   let tubes: number;
@@ -48,13 +70,14 @@ export function createHostileShip(
   let massRating: number;
   let missileRange: number;
   let ewarJammingRating: number;
-  const cruiseSpeed = proto.cruiseSpeed || 120;
-  const maxSpeed = proto.maxSpeed || 200;
+  let armorMitigation = 0;
+  const cruiseSpeed = (proto.cruiseSpeed || 120) * (isPirate ? K_SCALE : 1);
+  const maxSpeed = (proto.maxSpeed || 200) * (isPirate ? K_SCALE : 1);
   const heading = Math.random() * Math.PI * 2;
   const baseRadius = proto.baseRadius || 6;
 
   if (isPirate) {
-    if (shipClass === 'DESTROYER' || shipClass === 'DD') {
+    if (resolvedClass === 'DESTROYER' || resolvedClass === 'DD') {
       hp = 85;
       shield = 155;
       tubes = 3;
@@ -62,9 +85,9 @@ export function createHostileShip(
       counterMissilesMax = 10;
       pdBeams = 1;
       massRating = 24000;
-      missileRange = 900.0;
+      missileRange = 900.0 * K_SCALE;
       ewarJammingRating = 0.08;
-    } else if (shipClass === 'HEAVY_CRUISER' || shipClass === 'CH' || shipClass === 'CRUISER' || shipClass === 'CL') {
+    } else if (resolvedClass === 'HEAVY_CRUISER' || resolvedClass === 'CH' || resolvedClass === 'CRUISER' || resolvedClass === 'CL') {
       hp = 150;
       shield = 280;
       tubes = 4;
@@ -72,10 +95,9 @@ export function createHostileShip(
       counterMissilesMax = 16;
       pdBeams = 2;
       massRating = 40000;
-      missileRange = 1000.0;
+      missileRange = 1000.0 * K_SCALE;
       ewarJammingRating = 0.10;
     } else {
-      // Frigate / Scout / Raider
       hp = 45;
       shield = 85;
       tubes = 2;
@@ -83,34 +105,44 @@ export function createHostileShip(
       counterMissilesMax = 6;
       pdBeams = 1;
       massRating = 14000;
-      missileRange = 850.0;
+      missileRange = 850.0 * K_SCALE;
       ewarJammingRating = 0.05;
     }
   } else {
-    // Sovereign AI Opponent fleet (Military standard)
-    hp = proto.hp || 500;
-    shield = proto.shield || 700;
-    tubes = proto.missileTubes || 2;
-    missilesMax = proto.missilesMax || 120;
-    counterMissilesMax = proto.counterMissilesMax || 40;
+    // Sovereign AI Opponent fleet (Military standard + exact faction doctrine modifiers)
+    const fMods = getFactionDoctrine(effectiveFactionId as FactionId).modifiers;
+    const isNativeLiaal =
+      resolvedClass === 'LIAAL_LIGHT' || resolvedClass === 'LIAAL_MEDIUM' || resolvedClass === 'LIAAL_HEAVY';
+    const isYestiriApex =
+      effectiveFactionId === 'YESTIRI' &&
+      (resolvedClass === 'BATTLESHIP' || resolvedClass === 'DREADNOUGHT' || resolvedClass === 'CITY_SHIP');
+    const apexMult = isYestiriApex ? 1.25 : 1.0;
+
+    hp = Math.max(50, Math.round((proto.hp || 1000) * (isNativeLiaal ? 1.0 : fMods.hullHpMult) * apexMult));
+    shield = Math.max(25, Math.round((proto.shield || 600) * (isNativeLiaal ? 1.0 : fMods.shieldCapMult) * apexMult));
+    tubes = proto.missileTubes || 4;
+    missilesMax = proto.missilesMax || tubes * 20;
+    counterMissilesMax = proto.counterMissilesMax || 30;
     pdBeams = proto.pdBeams || 1;
     massRating = proto.massRating || 25000;
-    missileRange = 1100.0;
+    missileRange = 2400.0 * (fMods.missileRangeMult ?? 1.0);
     ewarJammingRating = 0.20;
+    armorMitigation = fMods.armorMitigationBonus ?? 0;
   }
 
   const fuelH2 = proto.fuelH2 || 1000;
+  const fModsPdRange = isPirate ? 1.0 : (getFactionDoctrine(effectiveFactionId as FactionId).modifiers.pdRangeMult ?? 1.0);
 
-  return {
+  const ship: ShipEntity = {
     id,
     name: `${factionNamePrefix} ${proto.name} ${id.split('_').pop()}`,
     systemId,
     faction: 'HOSTILE',
     factionId: effectiveFactionId,
     isPirate,
-    role: proto.role || (shipClass as ShipRole) || 'FRIGATE',
-    shipClass,
-    class: proto.role || shipClass,
+    role: proto.role || (resolvedClass as ShipRole) || 'FRIGATE',
+    shipClass: resolvedClass,
+    class: proto.role || resolvedClass,
     combatStance: 'AGGRESSIVE',
     aggressiveDoctrine: 'KILL',
     x,
@@ -128,8 +160,9 @@ export function createHostileShip(
     hullHp: hp,
     hullMax: hp,
     maxRepairableHull: hp,
-    crippleBar: Math.round(hp * 0.25),
-    crippleBarMax: Math.round(hp * 0.25),
+    crippleBar: Math.round(hp * 0.8),
+    crippleBarMax: Math.round(hp * 0.8),
+    armorMitigation,
     hullState: 'OPERATIONAL',
     permanentFrameBuckled: false,
     shield,
@@ -156,6 +189,7 @@ export function createHostileShip(
     missiles: missilesMax,
     missilesMax,
     missileTubes: tubes,
+    warheadClass: isPirate ? 'PIRATE' : undefined,
     missileCooldown: 0,
     missileRange,
     counterMissiles: counterMissilesMax,
@@ -164,7 +198,7 @@ export function createHostileShip(
     counterMissileCooldown: 0,
     autoFire: true,
     ewarJammingRating,
-    pdplaRange: 60,
+    pdplaRange: 65 * K_SCALE * fModsPdRange,
     pdplaCooldown: 0,
     pdBeams,
     pdplaActiveBeamTarget: null,
@@ -200,6 +234,16 @@ export function createHostileShip(
       tetherPlanetId: mooredAnchorId || undefined,
     },
   };
+
+  if (!isPirate) {
+    applyShipArmament(ship, resolvedClass);
+    ship.missiles = missilesMax;
+    ship.missilesMax = missilesMax;
+    ship.missileRange = 2400.0 * (getFactionDoctrine(effectiveFactionId as FactionId).modifiers.missileRangeMult ?? 1.0);
+    applyShipKinematics(ship, ship.role);
+  }
+
+  return ship;
 }
 
 /**
@@ -225,8 +269,48 @@ export function spawnSystemHostiles(system: StarSystemDescriptor, state?: any): 
 
   let shipSeq = 0;
 
-  // 1. ROCKY PLANET PATROLLERS (3-6 Frigates and 1-2 Destroyers)
+  // 1. ROCKY PLANET PATROLLERS & SOVEREIGN RIVAL HQ
   const rockyPlanets = (system.planets || []).filter((p) => p.type === 'ROCKY');
+  const rivalSeatPlanet = !isHomeworldSystem
+    ? rockyPlanets.find((p) => p.isHabitable || p.isPrimaryHabitable) || rockyPlanets[0]
+    : undefined;
+  let spawnedRivalHQ = false;
+
+  // If Yestiri is the rival faction in an outer system, spawn its unmoored sublight City-Ship HQ beside the first asteroid cluster
+  if (!isHomeworldSystem && assignedFaction === 'YESTIRI') {
+    const firstCluster = (system.clusters || [])[0];
+    const hqAnchorX = firstCluster
+      ? (firstCluster.center?.x ?? (firstCluster as any).x ?? sysCenter.x) + ((firstCluster.radius || 1800) + 320)
+      : (rivalSeatPlanet?.x ?? rivalSeatPlanet?.pos?.x ?? sysCenter.x + 28000);
+    const hqAnchorY = firstCluster
+      ? (firstCluster.center?.y ?? (firstCluster as any).y ?? sysCenter.y)
+      : (rivalSeatPlanet?.y ?? rivalSeatPlanet?.pos?.y ?? sysCenter.y);
+
+    const rivalHq = createHostileShip(
+      `${sysId}_RIVAL_HQ_${++shipSeq}`,
+      sysId,
+      'HOSTILE',
+      'CITY_SHIP',
+      hqAnchorX,
+      hqAnchorY,
+      undefined,
+      'YESTIRI'
+    );
+    rivalHq.role = 'HQ';
+    rivalHq.isPirate = false;
+    applyHQDefinitionToShip(rivalHq, 'YESTIRI_CITY_SHIP', 'YESTIRI');
+    rivalHq.faction = 'HOSTILE';
+    rivalHq.factionId = 'YESTIRI';
+    rivalHq.name = `Yestiri Sanctuary-Ark [${sysId}]`;
+    rivalHq.pos = { x: hqAnchorX, y: hqAnchorY };
+    rivalHq.x = hqAnchorX;
+    rivalHq.y = hqAnchorY;
+    rivalHq.canFtlJump = false;
+    rivalHq.isMoored = false;
+    rivalHq.patrolAnchor = { x: hqAnchorX, y: hqAnchorY };
+    spawnedShips.push(rivalHq);
+    spawnedRivalHQ = true;
+  }
 
   for (let i = 0; i < rockyPlanets.length; i++) {
     const planet = rockyPlanets[i];
@@ -239,8 +323,41 @@ export function spawnSystemHostiles(system: StarSystemDescriptor, state?: any): 
       continue;
     }
 
-    // In Outer Systems (system.index > 0), if this is the habitable planet / seat of power of the AI opponent:
-    if (!isHomeworldSystem && planet.isHabitable) {
+    // In Outer Systems (system.index > 0), if this is the seat of power of the AI opponent:
+    if (!isHomeworldSystem && rivalSeatPlanet && planet.id === rivalSeatPlanet.id) {
+      if (!spawnedRivalHQ) {
+        const hqType = getDefaultHQForFaction(assignedFaction);
+        const isGarnRing = hqType === 'GARN_RING_CITADEL';
+        const hqX = isGarnRing ? px : px + (planet.radius || 500) + 280;
+        const hqY = py;
+        const rivalHq = createHostileShip(
+          `${sysId}_RIVAL_HQ_${++shipSeq}`,
+          sysId,
+          'HOSTILE',
+          'HEAVY_CRUISER',
+          hqX,
+          hqY,
+          planet.id,
+          assignedFaction
+        );
+        rivalHq.role = 'HQ';
+        rivalHq.isPirate = false;
+        applyHQDefinitionToShip(rivalHq, hqType, assignedFaction, planet as any);
+        rivalHq.faction = 'HOSTILE';
+        rivalHq.factionId = assignedFaction;
+        rivalHq.name = `${FACTION_REGISTRY[assignedFaction]?.name || assignedFaction} Citadel [${planet.name || sysId}]`;
+        rivalHq.pos = { x: hqX, y: hqY };
+        rivalHq.x = hqX;
+        rivalHq.y = hqY;
+        rivalHq.isStationary = true;
+        rivalHq.isMoored = true;
+        rivalHq.hostPlanetId = planet.id;
+        rivalHq.missileRange = 2400.0;
+        rivalHq.npcPatrolState = undefined;
+        spawnedShips.push(rivalHq);
+        spawnedRivalHQ = true;
+      }
+
       // Spawn Sovereign Enemy AI Capital Battlegroup (belongs to assignedFaction, NOT pirate)
       const aiCapitalFlagship = createHostileShip(
         `${sysId}_AI_FLAGSHIP_${++shipSeq}`,

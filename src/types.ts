@@ -287,6 +287,10 @@ export interface ShipEntity {
   ringOuterRadius?: number;
   counterMissileRange?: number;
   isMobile?: boolean;
+  canFtlJump?: boolean;
+  parallelBuildSlots?: number;
+  baseMaxSpeed?: number;
+  warheadClass?: MissileClass;
   shieldRegen?: number;
   mountedResearchModules?: ('MRS' | 'CRO' | 'EXC' | string)[];
   maxMountedModules?: number;
@@ -730,6 +734,9 @@ export interface RockyPlanet {
   planetType?: 'TERRAN' | 'DESERT' | 'ICE' | 'VOLCANIC' | 'BARREN' | 'OCEANIC';
   colonized?: boolean;
   colonyGovernance?: boolean;
+  population?: number;
+  hasHQ?: boolean;
+  isHomeworld?: boolean;
   resourceYieldRate?: { metallic: number; organic: number };
   structureSlots?: number;
 }
@@ -838,6 +845,7 @@ export type NavalUnitRole =
   | 'DREADNOUGHT'
   | 'CITY_SHIP'
   | 'MINER'
+  | 'BUILDER'
   | 'COLLIER'
   | 'TANKER'
   | 'REPAIR'
@@ -890,7 +898,7 @@ export interface HQResources {
 }
 
 export type MissileStatus = 'TRACKING' | 'SPOOFED' | 'OVERFLIGHT';
-export type MissileClass = 'LIGHT' | 'MEDIUM' | 'HEAVY';
+export type MissileClass = 'LIGHT' | 'MEDIUM' | 'HEAVY' | 'PIRATE';
 
 export interface MissileEntity {
   id: string;
@@ -912,6 +920,11 @@ export interface MissileEntity {
   visibilityTier?: VisibilityTier;
   status?: MissileStatus;              // 'TRACKING' | 'SPOOFED' | 'OVERFLIGHT'
   missileClass?: MissileClass;         // 'LIGHT' (6px weave) | 'MEDIUM' (10px weave) | 'HEAVY' (16px weave)
+  sourceFactionId?: FactionId | 'PIRATE';
+  isSystemArtillery?: boolean;
+  requiresContinuousRadarLock?: boolean;
+  launchDistance?: number;
+  terminalAccuracyOverride?: number;
 
   // E-War Jamming & Spoofing
   heading?: number;
@@ -978,6 +991,7 @@ export interface CounterMissileEntity {
   alive: boolean;
   willHit: boolean; // Evaluated at launch: defaults to 80% accuracy
   isMissed: boolean; // Flagged when missing the target
+  sourceFactionId?: FactionId | 'PIRATE';
   trail: Vec2D[];
   trailSampleTimer: number;
 }

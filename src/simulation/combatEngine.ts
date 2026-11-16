@@ -1,7 +1,6 @@
 import { ShipEntity, MissileEntity, Vec2D } from '../types';
 import { getShipClassKey, SHIP_ARMAMENTS, getShipArmament } from './shipPrototypes';
 import { DEFAULT_MISSILE_SPEED } from './systemConstants';
-import { OrdnanceBridge } from './ordnanceBridge';
 import {
   BASE_TACTICAL_RANGES,
   TacticalRanges,
@@ -9,10 +8,13 @@ import {
 } from './sensorController';
 import {
   acquireTargets,
+  hasConfirmedAlliedRadarLock,
+  TargetingContext,
   getShipIdHash,
   VEC_A,
   VEC_B,
 } from './targetingSystem';
+import { getFactionDoctrine } from './factions/factionRegistry';
 import {
   CombatModifiers,
   WeaponContext,
@@ -30,6 +32,7 @@ export {
   calculateEffectiveTacticalRanges,
   type CombatModifiers,
   acquireTargets,
+  hasConfirmedAlliedRadarLock,
   getShipIdHash,
   fireMissiles,
   fireMissileSalvo,
@@ -37,7 +40,6 @@ export {
   spawnBowMissiles,
   updateDirectFireWeapons,
   applyEnergyDamage,
-  OrdnanceBridge,
   VEC_A,
   VEC_B,
 };
@@ -45,14 +47,21 @@ export {
 export interface CombatSimulationState extends WeaponContext {
   playerShips: ShipEntity[];
   ships: ShipEntity[];
+  shipById?: Map<string, ShipEntity>;
   missiles: MissileEntity[];
-  ordnanceBridge?: OrdnanceBridge;
   combatModifiers: CombatModifiers;
+  completedTechNodes?: Set<string>;
   isTargetInFriendlyVisualRange?: (pos: Vec2D) => boolean;
   addLog: (category: string, message: string, severity?: 'info' | 'warn' | 'crit' | 'success') => void;
   applyHitToShip?: (target: ShipEntity, damage: number) => void;
   nextMissileId: () => string;
 }
+
+const SCRATCH_TARGETING_CTX: TargetingContext = {
+  ships: [],
+  missiles: [],
+  effectiveMissileRange: 2400,
+};
 
 // Global 30Hz simulation tick counter for staggered targeting sweeps
 let globalSimulationTick = 0;
@@ -225,36 +234,56 @@ export function updateShipCombatTick(
     return;
   }
 
-  // Garn Infinite-Range Theater Defense System & Missile Pod logic
+  // Garn Intra-System Theater Defense System & Missile Pod logic (gated behind Military Tier 5)
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const fMods = getFactionDoctrine(effFaction).modifiers;
   const isGarnTheaterDefense =
     Boolean(ship.isGarnLongRange) ||
     (ship.role as string) === 'GARN_MISSILE_POD' ||
     ship.structureType === 'GARN_MISSILE_POD' ||
-    ((ship.factionId === 'GARN' || (ship.faction as any) === 'GARN') && ship.role === 'HQ');
+    (effFaction === 'GARN' && ship.role === 'HQ');
 
-  const effectiveMissileRange = isGarnTheaterDefense
-    ? 999999999 // Infinite-range theater defense across the star system
-    : BASE_TACTICAL_RANGES.missileLockRangeKm * (state.combatModifiers?.missileRangeMult ?? 1.0);
+  const completedNodes = state.completedTechNodes;
+  const garnArtilleryUnlocked = isGarnTheaterDefense && (
+    ship.faction === 'FRIENDLY'
+      ? Boolean(completedNodes && (completedNodes.has('mil-t5-torpedo') || completedNodes.has('mil-t5')))
+      : Boolean((ship as any).artilleryUnlocked)
+  );
+
+  const baseShipMissileRange = Math.max(
+    BASE_TACTICAL_RANGES.missileLockRangeKm,
+    ship.missileRange || 0
+  );
+  const localMissileRange =
+    baseShipMissileRange *
+    fMods.missileRangeMult *
+    (ship.faction === 'FRIENDLY' ? (state.combatModifiers?.missileRangeMult ?? 1.0) : 1.0);
+
+  const effectiveMissileRange = garnArtilleryUnlocked
+    ? 999999999 // Intra-system radar-locked theater defense (same star system only via areShipsHostile)
+    : localMissileRange;
 
   // Target acquisition through targeting system (Zero allocations, Target-Stickiness & 3-slice stagger)
+  SCRATCH_TARGETING_CTX.ships = state.ships;
+  SCRATCH_TARGETING_CTX.shipById = state.shipById;
+  SCRATCH_TARGETING_CTX.missiles = state.missiles;
+  SCRATCH_TARGETING_CTX.effectiveMissileRange = effectiveMissileRange;
+  SCRATCH_TARGETING_CTX.requireActiveRadarBeyondRange = garnArtilleryUnlocked ? localMissileRange : undefined;
+  SCRATCH_TARGETING_CTX.isTargetInFriendlyVisualRange = state.isTargetInFriendlyVisualRange;
+
   let activeTarget = acquireTargets(
     ship,
-    {
-      ships: state.ships,
-      missiles: state.missiles,
-      effectiveMissileRange,
-      isTargetInFriendlyVisualRange: state.isTargetInFriendlyVisualRange,
-    },
+    SCRATCH_TARGETING_CTX,
     simulationTick !== undefined ? simulationTick : globalSimulationTick,
     shipIndex
   );
 
-  // Garn Infinite-Range Theater Defense Rule:
-  // Cannot fire on passive thermal/EM contacts (FULL or RADAR lock required)
-  if (isGarnTheaterDefense && activeTarget) {
-    const tier = activeTarget.visibilityTier;
-    const hasActiveRadarLock = tier === 'FULL' || tier === 'RADAR';
-    if (!hasActiveRadarLock) {
+  // Garn Intra-System Artillery Rule:
+  // Shots beyond local range require confirmed active radar lock (never passive sensor blobs)
+  if (garnArtilleryUnlocked && activeTarget) {
+    const ringRadius = Boolean(ship.isGarnRing || (ship.role === 'HQ' && effFaction === 'GARN')) ? (ship.radius || 700) : 0;
+    const dist = Math.max(0, Math.hypot(activeTarget.pos.x - ship.pos.x, activeTarget.pos.y - ship.pos.y) - ringRadius);
+    if (dist > localMissileRange && !hasConfirmedAlliedRadarLock(ship, activeTarget, state.ships)) {
       activeTarget = null;
     }
   }

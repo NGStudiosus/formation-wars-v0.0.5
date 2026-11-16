@@ -1,8 +1,116 @@
-import { ShipEntity, JumpGateEntity, SimulationConfig, FactionId, GameSetupConfig, HqTypeId } from '../types';
-import { FACTION_REGISTRY, ALL_FACTION_IDS } from './factions/factionRegistry';
+import { ShipEntity, JumpGateEntity, SimulationConfig, FactionId, GameSetupConfig, HqTypeId, Vec2D } from '../types';
+import { FACTION_REGISTRY, ALL_FACTION_IDS, getFactionDoctrine } from './factions/factionRegistry';
 import { K_SCALE } from './systemConstants';
 import { applyShipKinematics } from './kinematics';
 import { applyHQDefinitionToShip, getDefaultHQForFaction } from './hqRegistry';
+import { applyShipArmament, SHIP_HULL_SPECS } from './shipPrototypes';
+import { SHIP_CONFIGS } from './shipyardController';
+
+function createStartingWarship(
+  id: string,
+  name: string,
+  configKey: string,
+  pos: Vec2D,
+  playerFaction: FactionId
+): ShipEntity {
+  const cfg = SHIP_CONFIGS[configKey] || SHIP_CONFIGS.FRIGATE;
+  const fMods = getFactionDoctrine(playerFaction).modifiers;
+  const isNativeLiaalHull =
+    configKey === 'LIAAL_LIGHT' || configKey === 'LIAAL_MEDIUM' || configKey === 'LIAAL_HEAVY';
+
+  const hullMax = Math.max(
+    50,
+    Math.round(cfg.specs.hull * (isNativeLiaalHull ? 1.0 : fMods.hullHpMult))
+  );
+  const shieldMax = Math.max(
+    25,
+    Math.round(cfg.specs.shield * (isNativeLiaalHull ? 1.0 : fMods.shieldCapMult))
+  );
+  const hullSpec = SHIP_HULL_SPECS[configKey] || SHIP_HULL_SPECS[cfg.role] || SHIP_HULL_SPECS.FRIGATE;
+  const missilesMax = cfg.specs.missilesMax ?? cfg.specs.tubes * 20;
+  const cmMax =
+    configKey === 'LIAAL_LIGHT'
+      ? 12
+      : cfg.role === 'FRIGATE'
+      ? 30
+      : cfg.role === 'DESTROYER'
+      ? 60
+      : 80;
+
+  const ship: ShipEntity = {
+    id,
+    name,
+    faction: 'FRIENDLY',
+    factionId: playerFaction,
+    role: cfg.role,
+    shipClass: configKey,
+    pos: { ...pos },
+    velocity: { x: 0, y: 0 },
+    heading: 0,
+    maxSpeed: cfg.specs.speed,
+
+    splineActive: false,
+    splineP0: { x: 0, y: 0 },
+    splineM0: { x: 0, y: 0 },
+    splineP1: { x: 0, y: 0 },
+    splineM1: { x: 0, y: 0 },
+    splineT: 0,
+    splineDuration: 1.0,
+
+    h2FuelMax: cfg.role === 'FRIGATE' ? 800.0 : 1200.0,
+    h2Fuel: cfg.role === 'FRIGATE' ? 800.0 : 1200.0,
+    fuelReserveRule: 0.40,
+
+    missilesMax,
+    missiles: missilesMax,
+    missileTubes: cfg.specs.tubes,
+    counterMissiles: cmMax,
+    counterMissilesMax: cmMax,
+    counterMissilesPerSalvo: Math.max(1, Math.floor(cmMax / 15)),
+    counterMissileCooldown: 0.0,
+    missileCooldown: 0.0,
+    missileRange: 2400.0,
+
+    combatStance: 'AGGRESSIVE',
+    aggressiveDoctrine: 'KILL',
+    autoFire: true,
+    ewarJammingRating: cfg.role === 'FRIGATE' ? 0.14 : 0.20,
+
+    pdplaRange: 130.0 * (fMods.pdRangeMult ?? 1.0),
+    pdplaCooldown: 0.0,
+    pdBeams: cfg.specs.pdBeams,
+    pdplaActiveBeamTarget: null,
+    pdplaBeamTimer: 0.0,
+    pdplaBeamHit: true,
+
+    shieldHpMax: shieldMax,
+    shieldHp: shieldMax,
+    shieldHeat: 0.0,
+    shieldHeatMax: 100.0,
+    shieldOverheated: false,
+    shieldCooldownTimer: 0.0,
+
+    hullMax,
+    hullHp: hullMax,
+    maxRepairableHull: hullMax,
+    crippleBarMax: Math.round(hullMax * 0.8),
+    crippleBar: Math.round(hullMax * 0.8),
+    armorMitigation: fMods.armorMitigationBonus ?? 0,
+    hullState: 'OPERATIONAL',
+    permanentFrameBuckled: false,
+
+    radius: hullSpec.baseRadius,
+    renderedLength: hullSpec.renderedLengthPx,
+    selectionRadius: hullSpec.selectionRadiusPx,
+    massRating: cfg.role === 'FRIGATE' ? 18000.0 : 35000.0,
+    fmsActive: false,
+    fmsMultiplier: 3.5,
+  };
+
+  applyShipArmament(ship, configKey);
+  applyShipKinematics(ship, cfg.role);
+  return ship;
+}
 
 export { spawnSystemHostiles, createHostileShip } from './pirates';
 
@@ -16,72 +124,40 @@ export interface ScenarioDefinition {
 }
 
 export function createDefaultShips(playerFaction: FactionId = 'NOVAN', hqType?: HqTypeId): ShipEntity[] {
+  const fMods = getFactionDoctrine(playerFaction).modifiers;
+  const startingEscorts: ShipEntity[] = [];
+
+  if (playerFaction === 'YESTIRI') {
+    // Yestiri lacks Frigates and fields Destroyers natively from its City-Ship HQ
+    startingEscorts.push(
+      createStartingWarship('vanguard-01', 'Yestiri-Vanguard-01', 'DESTROYER', { x: -220, y: 80 }, playerFaction),
+      createStartingWarship('escort-dd-02', 'Yestiri-Aegis-02', 'DESTROYER', { x: -190, y: -40 }, playerFaction)
+    );
+  } else if (playerFaction === 'LIAAL') {
+    // Liaal fields 3-volley missile freighters (L-WS: 28-tube salvo, 84 magazine, 750 HP / 350 Shield)
+    startingEscorts.push(
+      createStartingWarship('vanguard-01', 'Liaal-Salvo-01', 'LIAAL_LIGHT', { x: -220, y: 80 }, playerFaction),
+      createStartingWarship('escort-lws-02', 'Liaal-Salvo-02', 'LIAAL_LIGHT', { x: -190, y: -45 }, playerFaction)
+    );
+  } else if (playerFaction === 'KOVAK') {
+    // Kovak swarm opening: 1 Destroyer + 3 Frigates (defeats 6-7 pirates with >90% certainty despite 0.60x hull / 0.30x shield)
+    startingEscorts.push(
+      createStartingWarship('vanguard-01', 'Kovak-Fang-DD1', 'DESTROYER', { x: -220, y: 80 }, playerFaction),
+      createStartingWarship('escort-fg-01', 'Kovak-Claw-FG1', 'FRIGATE', { x: -175, y: 20 }, playerFaction),
+      createStartingWarship('escort-fg-02', 'Kovak-Claw-FG2', 'FRIGATE', { x: -175, y: -45 }, playerFaction),
+      createStartingWarship('escort-fg-03', 'Kovak-Claw-FG3', 'FRIGATE', { x: -230, y: -60 }, playerFaction)
+    );
+  } else {
+    // Novan / Garn / Aldonah standard opening taskforce: 1 Destroyer + 2 Frigates
+    startingEscorts.push(
+      createStartingWarship('vanguard-01', 'Vanguard-01', 'DESTROYER', { x: -220, y: 80 }, playerFaction),
+      createStartingWarship('escort-fg-01', 'Sentinel-FG1', 'FRIGATE', { x: -180, y: 10 }, playerFaction),
+      createStartingWarship('escort-fg-02', 'Sentinel-FG2', 'FRIGATE', { x: -180, y: -55 }, playerFaction)
+    );
+  }
+
   const ships: ShipEntity[] = [
-    {
-      id: 'vanguard-01',
-      name: 'Vanguard-01',
-      faction: 'FRIENDLY',
-      role: 'CRUISER',
-      pos: { x: -220, y: 80 },
-      velocity: { x: 0, y: 0 },
-      heading: 0,
-      maxSpeed: 150.0,
-
-      splineActive: false,
-      splineP0: { x: 0, y: 0 },
-      splineM0: { x: 0, y: 0 },
-      splineP1: { x: 0, y: 0 },
-      splineM1: { x: 0, y: 0 },
-      splineT: 0,
-      splineDuration: 1.0,
-
-      h2FuelMax: 1000.0,
-      h2Fuel: 1000.0,
-      fuelReserveRule: 0.40,
-
-      // Vanguard-01: 700 HP, 2000 Shield, 8 offensive missile tubes, 5 PD lasers, 6 counter-missiles per salvo
-      // 500 offensive missile stowage, 180 defensive counter-missile stowage, 1.05x enemy range band (1102.5 km)
-      missilesMax: 500,
-      missiles: 500,
-      missileTubes: 8,
-      counterMissiles: 180,
-      counterMissilesMax: 180,
-      counterMissilesPerSalvo: 6,
-      counterMissileCooldown: 0.0,
-      missileCooldown: 0.0,
-      missileRange: 1102.5,
-
-      combatStance: 'AGGRESSIVE',
-      aggressiveDoctrine: 'KILL',
-      autoFire: true,
-      ewarJammingRating: 0.25,
-
-      pdplaRange: 65.0,
-      pdplaCooldown: 0.0,
-      pdBeams: 5,
-      pdplaActiveBeamTarget: null,
-      pdplaBeamTimer: 0.0,
-      pdplaBeamHit: true,
-
-      shieldHpMax: 2000.0,
-      shieldHp: 2000.0,
-      shieldHeat: 0.0,
-      shieldHeatMax: 100.0,
-      shieldOverheated: false,
-      shieldCooldownTimer: 0.0,
-
-      hullMax: 700.0,
-      hullHp: 700.0,
-      maxRepairableHull: 700.0,
-      crippleBarMax: 600.0,
-      crippleBar: 600.0,
-      hullState: 'OPERATIONAL',
-      permanentFrameBuckled: false,
-
-      massRating: 48000.0,
-      fmsActive: false,
-      fmsMultiplier: 3.5,
-    },
+    ...startingEscorts,
     {
       id: 'atlas-unrep',
       name: 'Atlas-UNREP',
@@ -1188,62 +1264,79 @@ export function createDefaultShips(playerFaction: FactionId = 'NOVAN', hqType?: 
     }
   ];
 
+  const escortIdSet = new Set(startingEscorts.map((e) => e.id));
+
   for (const s of ships) {
+    if (escortIdSet.has(s.id)) {
+      continue;
+    }
+
     if (s.faction === 'FRIENDLY') {
       s.factionId = playerFaction;
-      if (playerFaction === 'LIAAL') {
-        // Cargo-heavy expansion doctrine bonus
+      const cargoMult = fMods.cargoCapMult ?? 1.0;
+      if (cargoMult !== 1.0) {
         if (s.materialsStored) {
-          s.materialsStored.metallicMax *= 2;
-          s.materialsStored.organicMax *= 2;
-          if (s.materialsStored.oreMax) s.materialsStored.oreMax *= 2;
+          s.materialsStored.metallicMax = Math.round(s.materialsStored.metallicMax * cargoMult);
+          s.materialsStored.organicMax = Math.round(s.materialsStored.organicMax * cargoMult);
+          if (s.materialsStored.oreMax) {
+            s.materialsStored.oreMax = Math.round(s.materialsStored.oreMax * cargoMult);
+          }
         }
-        if (s.scrapCapacity) s.scrapCapacity *= 2;
-        if (s.cargoOreMax) s.cargoOreMax *= 2;
+        if (typeof s.cargoCapacity === 'number') {
+          s.cargoCapacity = Math.round(s.cargoCapacity * cargoMult);
+        } else if (s.cargoCapacity) {
+          if (s.cargoCapacity.metallic !== undefined) {
+            s.cargoCapacity.metallic = Math.round(s.cargoCapacity.metallic * cargoMult);
+          }
+          if (s.cargoCapacity.organic !== undefined) {
+            s.cargoCapacity.organic = Math.round(s.cargoCapacity.organic * cargoMult);
+          }
+          if (s.cargoCapacity.ore !== undefined) {
+            s.cargoCapacity.ore = Math.round(s.cargoCapacity.ore * cargoMult);
+          }
+        }
+        if (s.scrapCapacity) s.scrapCapacity = Math.round(s.scrapCapacity * cargoMult);
+        if (s.cargoOreMax) s.cargoOreMax = Math.round(s.cargoOreMax * cargoMult);
+      }
+
+      if (s.role === 'SY_LIGHT') {
+        const fixedMult = fMods.fixedDefenseMult ?? 1.0;
+        s.hullMax = Math.max(200, Math.round(4000 * fixedMult));
+        s.hullHp = s.hullMax;
+        s.maxRepairableHull = s.hullMax;
+        s.crippleBarMax = Math.round(s.hullMax * 0.8);
+        s.crippleBar = s.crippleBarMax;
+        s.shieldHpMax = Math.max(100, Math.round(3000 * fixedMult));
+        s.shieldHp = s.shieldHpMax;
+        s.armorMitigation = fMods.armorMitigationBonus ?? 0;
+        s.allowProxyBuild = true;
+        s.parallelBuildSlots = playerFaction === 'KOVAK' ? 2 : 1;
+      } else if (s.role !== 'HQ') {
+        // Auxiliary & civilian vessels scale by faction hull/shield/armor modifiers
+        s.hullMax = Math.max(40, Math.round(s.hullMax * fMods.hullHpMult));
+        s.hullHp = s.hullMax;
+        s.maxRepairableHull = s.hullMax;
+        s.crippleBarMax = Math.round(s.hullMax * 0.8);
+        s.crippleBar = s.crippleBarMax;
+        if (s.shieldHpMax > 0) {
+          s.shieldHpMax = Math.max(25, Math.round(s.shieldHpMax * fMods.shieldCapMult));
+          s.shieldHp = s.shieldHpMax;
+        }
+        s.armorMitigation = fMods.armorMitigationBonus ?? 0;
       }
     } else if (!s.factionId) {
       s.factionId = 'KOVAK';
+      s.warheadClass = 'PIRATE';
     }
+
     if (s.role !== 'HQ' && !s.isStationary && s.role) {
       applyShipKinematics(s, s.role);
     } else if (s.maxSpeed) {
       s.maxSpeed *= K_SCALE;
     }
-    if (s.missileRange) s.missileRange *= K_SCALE;
-    if (s.pdplaRange) s.pdplaRange *= K_SCALE;
-  }
-
-  // If playing as Liaal, transform the starting lead warship to the Liaal Light Warship (20-missile salvo, 30% durability)
-  if (playerFaction === 'LIAAL' && ships[0]) {
-    const s = ships[0];
-    s.name = 'Liaal-Salvo-01';
-    s.role = 'LIAAL_LIGHT';
-    s.missilesMax = 600;
-    s.missiles = 600;
-    s.missileTubes = 20;
-    s.totalMissileSalvo = 20;
-    s.bowMissileTubes = 8;
-    s.broadsideMissileTubesPort = 6;
-    s.broadsideMissileTubesStbd = 6;
-    s.shieldHpMax = 300.0;
-    s.shieldHp = 300.0;
-    s.hullMax = 105.0;
-    s.hullHp = 105.0;
-    s.maxRepairableHull = 105.0;
-    s.crippleBarMax = 90.0;
-    s.crippleBar = 90.0;
-  } else if (playerFaction === 'KOVAK') {
-    for (const s of ships) {
-      if (s.faction === 'FRIENDLY') {
-        s.hullMax = Math.round(s.hullMax * 0.40);
-        s.hullHp = Math.round(s.hullHp * 0.40);
-        s.maxRepairableHull = s.hullMax;
-        s.crippleBarMax = Math.round(s.hullMax * 0.25);
-        s.crippleBar = s.crippleBarMax;
-        s.shieldHpMax = Math.round(s.shieldHpMax * 0.40);
-        s.shieldHp = s.shieldHpMax;
-        if (s.pdplaRange) s.pdplaRange *= 0.90;
-      }
+    if (s.role !== 'HQ') {
+      if (s.missileRange) s.missileRange *= K_SCALE;
+      if (s.pdplaRange) s.pdplaRange *= K_SCALE * (s.faction === 'FRIENDLY' ? (fMods.pdRangeMult ?? 1.0) : 1.0);
     }
   }
 

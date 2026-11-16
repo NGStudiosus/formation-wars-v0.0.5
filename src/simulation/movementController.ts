@@ -409,6 +409,10 @@ export function initiateMicroJump(
     return { success: false, reason: 'VESSEL DESTROYED' };
   }
 
+  if (ship.canFtlJump === false || ship.isStationary) {
+    return { success: false, reason: 'VESSEL LACKS TACTICAL FTL JUMP DRIVE' };
+  }
+
   if (ship.microJumpState && ship.microJumpState !== 'IDLE') {
     return { success: false, reason: `JUMP DRIVE BUSY (${ship.microJumpState})` };
   }

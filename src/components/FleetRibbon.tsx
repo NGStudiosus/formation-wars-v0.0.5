@@ -20,13 +20,17 @@ export const FleetRibbon: React.FC<FleetRibbonProps> = ({
   // Purge any fleet groups whose ships are all destroyed
   const slotsToPurge: number[] = [];
   engine.fleetGroups.forEach((group, slot) => {
-    const operational = (engine.ships ?? []).filter(
-      (s) => group.shipIds.includes(s.id) && s.hullState !== 'DESTROYED'
-    );
-    if (operational.length === 0) {
+    const aliveIds: string[] = [];
+    for (let i = 0; i < group.shipIds.length; i++) {
+      const s = engine.getShipById(group.shipIds[i]);
+      if (s && s.hullState !== 'DESTROYED') {
+        aliveIds.push(s.id);
+      }
+    }
+    if (aliveIds.length === 0) {
       slotsToPurge.push(slot);
-    } else if (operational.length !== group.shipIds.length) {
-      group.shipIds = operational.map((s) => s.id);
+    } else if (aliveIds.length !== group.shipIds.length) {
+      group.shipIds = aliveIds;
     }
   });
   slotsToPurge.forEach((slot) => engine.fleetGroups.delete(slot));
@@ -43,7 +47,7 @@ export const FleetRibbon: React.FC<FleetRibbonProps> = ({
     if (ids.length > 0) {
       onSelectShips(ids);
       const group = engine.fleetGroups.get(slot);
-      const flagship = engine.ships.find((s) => s.id === group?.flagshipId);
+      const flagship = group?.flagshipId ? engine.getShipById(group.flagshipId) : undefined;
       if (flagship) {
         onSelectShip(flagship.id);
       }
@@ -54,8 +58,8 @@ export const FleetRibbon: React.FC<FleetRibbonProps> = ({
     const group = engine.fleetGroups.get(slot);
     if (!group) return;
     const flagship =
-      engine.ships.find((s) => s.id === group.flagshipId) ??
-      engine.ships.find((s) => s.id === group.shipIds[0]);
+      (group.flagshipId ? engine.getShipById(group.flagshipId) : undefined) ??
+      (group.shipIds[0] ? engine.getShipById(group.shipIds[0]) : undefined);
     if (flagship) {
       onFocusCoordinates({ ...flagship.pos });
     }
@@ -76,15 +80,7 @@ export const FleetRibbon: React.FC<FleetRibbonProps> = ({
   return (
     <div
       id="fleet-quick-select-ribbon"
-      style={{
-        position: 'fixed',
-        top: '48px',
-        left: '16px',
-        display: 'flex',
-        gap: '6px',
-        zIndex: 40,
-      }}
-      className="items-center select-none font-mono text-xs"
+      className="fixed top-[48px] left-4 z-40 flex items-center gap-1.5 select-none font-mono text-xs"
     >
       {/* Ribbon Header Tag */}
       <div className="flex items-center gap-1.5 px-2 py-1 bg-[#090d16]/90 backdrop-blur-md border border-[#1e293b]/80 rounded shadow-xl text-[10px] tracking-wider text-slate-400 font-semibold uppercase">
@@ -105,7 +101,7 @@ export const FleetRibbon: React.FC<FleetRibbonProps> = ({
           group.shipIds.length === selectedShipIds.length &&
           group.shipIds.every((id) => selectedShipIds.includes(id));
 
-        const flagship = engine.ships.find((s) => s.id === group.flagshipId);
+        const flagship = group.flagshipId ? engine.getShipById(group.flagshipId) : undefined;
         const flagshipName = flagship?.name ?? 'Lead Vessel';
         const densityLabel = group.density[0];
         const cohesionLabel = group.cohesion === 'UNIT' ? 'U' : 'M';

@@ -156,15 +156,17 @@ export function calculateResearchTokens(state: GameState | any): ResearchTokens 
     return { military: 0, civilian: 0, expansion: 0, headquarters: 0 };
   }
 
-  const structures: any[] = Array.isArray(state.structures)
-    ? state.structures
-    : Array.isArray(state.ships)
-    ? state.ships.filter((s: any) => s && (s.isStructure || s.structureType || s.type || s.role))
-    : [];
+  const sourceList: any[] =
+    Array.isArray(state.structures) && state.structures.length > 0
+      ? state.structures
+      : Array.isArray(state.ships)
+      ? state.ships
+      : [];
 
-  for (let i = 0; i < structures.length; i++) {
-    const s = structures[i];
+  for (let i = 0; i < sourceList.length; i++) {
+    const s = sourceList[i];
     if (!s) continue;
+    if (s.faction && s.faction !== 'FRIENDLY') continue;
 
     // Check if structure is operational and alive
     const isAlive = s.isAlive !== undefined ? !!s.isAlive : s.hullState !== 'DESTROYED';
@@ -183,11 +185,20 @@ export function calculateResearchTokens(state: GameState | any): ResearchTokens 
     else if (type === 'EXC' || type === 'EXPANSION_CITADEL') expansion++;
   }
 
-  // Count integrated research orbital modules mounted directly on Yestiri City Ship HQ hull
+  // Count integrated research orbital modules mounted directly on friendly Yestiri City Ship HQ hull
   const shipsList: any[] = Array.isArray(state.ships) ? state.ships : [];
-  for (const ship of shipsList) {
-    if (ship && (ship.role === 'HQ' || ship.role === 'CITY_SHIP') && Array.isArray(ship.mountedResearchModules)) {
-      for (const mod of ship.mountedResearchModules) {
+  for (let i = 0; i < shipsList.length; i++) {
+    const ship = shipsList[i];
+    if (
+      ship &&
+      (!ship.faction || ship.faction === 'FRIENDLY') &&
+      ship.hullState !== 'DESTROYED' &&
+      (ship.role === 'HQ' || ship.role === 'CITY_SHIP') &&
+      Array.isArray(ship.mountedResearchModules)
+    ) {
+      const mods = ship.mountedResearchModules;
+      for (let j = 0; j < mods.length; j++) {
+        const mod = mods[j];
         if (mod === 'MRS' || mod === 'MILITARY_RESEARCH') military++;
         else if (mod === 'CRO' || mod === 'CIVIC_RESEARCH') civilian++;
         else if (mod === 'EXC' || mod === 'EXPANSION_CITADEL') expansion++;

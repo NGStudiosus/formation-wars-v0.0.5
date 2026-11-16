@@ -1,7 +1,8 @@
 import React from 'react';
 import { SimulationEngine } from '../simulation/engine';
-import { StructureType } from '../types';
+import { ShipEntity, StructureType } from '../types';
 import { CommandDeck } from './CommandDeck';
+import { getShipyardParallelSlots } from '../simulation/shipyardController';
 import { Compass } from 'lucide-react';
 
 interface LowerCommandDeckProps {
@@ -37,7 +38,8 @@ export const LowerCommandDeck: React.FC<LowerCommandDeckProps> = ({
   const selectedShip = isMultiSelect ? (flagship ?? engine.getSelectedShip()) : engine.getSelectedShip();
 
   // Helper to format role abbreviation and title
-  const getRoleBadge = (role: string) => {
+  const getRoleBadge = (role: string, ship?: ShipEntity | null) => {
+    const fac = ship?.proxyFaction || ship?.factionId;
     switch (role) {
       case 'FRIGATE':
         return { code: 'FG', label: 'Frigate' };
@@ -45,8 +47,11 @@ export const LowerCommandDeck: React.FC<LowerCommandDeckProps> = ({
         return { code: 'DD', label: 'Destroyer' };
       case 'LIGHT_CRUISER':
         return { code: 'CL', label: 'Light Cruiser' };
-      case 'HEAVY_CRUISER':
       case 'CRUISER':
+        return fac === 'GARN'
+          ? { code: 'CR', label: 'Garn Cruiser' }
+          : { code: 'CH', label: 'Cruiser' };
+      case 'HEAVY_CRUISER':
         return { code: 'CH', label: 'Heavy Cruiser' };
       case 'BATTLECRUISER':
         return { code: 'BC', label: 'Battlecruiser' };
@@ -54,16 +59,46 @@ export const LowerCommandDeck: React.FC<LowerCommandDeckProps> = ({
         return { code: 'BB', label: 'Battleship' };
       case 'DREADNOUGHT':
         return { code: 'DN', label: 'Dreadnought' };
+      case 'CARRIER':
+        return { code: 'CV', label: 'Fleet Carrier' };
+      case 'SUPER_CARRIER':
+        return { code: 'CVF', label: 'Super-Carrier' };
+      case 'CITY_SHIP':
+        return { code: 'CS', label: 'City Ship' };
+      case 'LIAAL_LIGHT':
+        return { code: 'L-WS', label: 'Light Warship' };
+      case 'LIAAL_MEDIUM':
+        return { code: 'M-WS', label: 'Medium Warship' };
+      case 'LIAAL_HEAVY':
+        return { code: 'H-WS', label: 'Heavy Warship' };
       case 'MINER':
         return { code: 'MN', label: 'Miner' };
+      case 'COLLIER':
+        return { code: 'COL', label: 'Fleet Collier' };
+      case 'TANKER':
+        return { code: 'TNK', label: 'Fuel Tanker' };
+      case 'REPAIR':
+      case 'REP_SHIP':
+        return { code: 'REP', label: 'Repair Tender' };
+      case 'SCRAP':
+      case 'SALVAGER':
+        return { code: 'SCP', label: 'Salvager' };
       case 'HQ':
-        return { code: 'HQ', label: 'Fleet HQ' };
+        return { code: 'HQ', label: ship?.canFtlJump === false && !ship?.isStationary ? 'Nomad HQ' : 'Fleet HQ' };
+      case 'SY_LIGHT':
+        return { code: 'SY-L', label: 'Light Shipyard' };
+      case 'SY_MEDIUM':
+        return { code: 'SY-M', label: 'Med Shipyard' };
+      case 'SY_HEAVY':
+        return { code: 'SY-H', label: 'Heavy Shipyard' };
+      case 'GARN_MISSILE_POD':
+        return { code: 'SDMP', label: 'Missile Pod' };
       case 'SHIPYARD':
         return { code: 'SY', label: 'Orbital Shipyard' };
       case 'BUILDER':
         return { code: 'BLD', label: 'Forge Builder' };
       default:
-        return { code: role.slice(0, 2).toUpperCase(), label: role };
+        return { code: role.slice(0, 3).toUpperCase(), label: role };
     }
   };
 
@@ -214,9 +249,14 @@ export const LowerCommandDeck: React.FC<LowerCommandDeckProps> = ({
                 </div>
                 <div className="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
                   <span className="text-slate-200 font-semibold">
-                    {getRoleBadge(selectedShip.role).label}
+                    {getRoleBadge(selectedShip.role, selectedShip).label}
                   </span>
-                  <span className="text-slate-600">[{getRoleBadge(selectedShip.role).code}]</span>
+                  <span className="text-slate-600">[{getRoleBadge(selectedShip.role, selectedShip).code}]</span>
+                  {selectedShip.canFtlJump === false && !selectedShip.isStationary && (
+                    <span className="text-[8.5px] px-1 py-0.2 rounded font-bold bg-purple-950/70 border border-purple-500/60 text-purple-300">
+                      SUBLIGHT
+                    </span>
+                  )}
                   {selectedShip.hullState === 'CRIPPLED' && (
                     <span className="text-[9px] px-1 py-0.2 rounded font-bold bg-amber-950/80 border border-amber-500/80 text-amber-300">
                       CRIPPLED
@@ -230,36 +270,68 @@ export const LowerCommandDeck: React.FC<LowerCommandDeckProps> = ({
                 </div>
               </div>
 
-              {/* Vector & Kinematic Readout */}
+              {/* Vector & Kinematic / Slipway Readout */}
               <div className="text-[10px] text-slate-400 leading-tight">
-                <div>
-                  SPD:{' '}
-                  <strong className="text-slate-200">
-                    {Math.round(
-                      Math.hypot(selectedShip.velocity.x, selectedShip.velocity.y)
-                    )}{' '}
-                    km/s
-                  </strong>
-                  {selectedShip.role === 'SCRAP' && (
-                    <span className="ml-1 text-emerald-400 font-bold">
-                      • HOLD: {selectedShip.scrapUnits || 0}/3U
-                    </span>
-                  )}
-                </div>
-                <div>
-                  H2:{' '}
-                  <span className="text-cyan-300 font-bold">
-                    {Math.round(selectedShip.h2Fuel)}
-                  </span>
-                  <span className="text-slate-600">
-                    /{Math.round(selectedShip.h2FuelMax)}
-                  </span>
-                  {(selectedShip.maxRepairableHull ?? selectedShip.hullMax) < selectedShip.hullMax && (
-                    <span className="ml-1 text-rose-400 font-bold" title="Permanent Frame Damage Cap">
-                      • CAP: {Math.round(((selectedShip.maxRepairableHull ?? selectedShip.hullMax) / selectedShip.hullMax) * 100)}%
-                    </span>
-                  )}
-                </div>
+                {(selectedShip.role === 'HQ' ||
+                  selectedShip.role === 'SY_LIGHT' ||
+                  selectedShip.role === 'SY_MEDIUM' ||
+                  selectedShip.role === 'SY_HEAVY') &&
+                (selectedShip.productionQueue?.length || 0) > 0 ? (
+                  (() => {
+                    const maxSlips = getShipyardParallelSlots(selectedShip, engine.unlockedTechs);
+                    const qLen = selectedShip.productionQueue?.length || 0;
+                    const activeSlips = Math.min(maxSlips, qLen);
+                    const leadItem = selectedShip.productionQueue![0];
+                    return (
+                      <>
+                        <div className="truncate">
+                          SLIPS:{' '}
+                          <strong className="text-cyan-300">
+                            {activeSlips}/{maxSlips} ACTIVE
+                          </strong>
+                          <span className="text-slate-500 ml-1">({qLen} Q)</span>
+                        </div>
+                        <div className="truncate">
+                          NEXT:{' '}
+                          <span className="text-emerald-300 font-bold">
+                            {leadItem.unitRole} ({leadItem.buildTimeRemaining.toFixed(1)}s)
+                          </span>
+                        </div>
+                      </>
+                    );
+                  })()
+                ) : (
+                  <>
+                    <div>
+                      SPD:{' '}
+                      <strong className="text-slate-200">
+                        {Math.round(
+                          Math.hypot(selectedShip.velocity.x, selectedShip.velocity.y)
+                        )}{' '}
+                        km/s
+                      </strong>
+                      {selectedShip.role === 'SCRAP' && (
+                        <span className="ml-1 text-emerald-400 font-bold">
+                          • HOLD: {selectedShip.scrapUnits || 0}/3U
+                        </span>
+                      )}
+                    </div>
+                    <div>
+                      H2:{' '}
+                      <span className="text-cyan-300 font-bold">
+                        {Math.round(selectedShip.h2Fuel)}
+                      </span>
+                      <span className="text-slate-600">
+                        /{Math.round(selectedShip.h2FuelMax)}
+                      </span>
+                      {(selectedShip.maxRepairableHull ?? selectedShip.hullMax) < selectedShip.hullMax && (
+                        <span className="ml-1 text-rose-400 font-bold" title="Permanent Frame Damage Cap">
+                          • CAP: {Math.round(((selectedShip.maxRepairableHull ?? selectedShip.hullMax) / selectedShip.hullMax) * 100)}%
+                        </span>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

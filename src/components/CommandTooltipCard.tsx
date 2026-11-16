@@ -84,6 +84,9 @@ export interface TooltipCostSectionProps {
   costs: { metallic: number; organic: number; neridium?: number };
 }
 
+const fmtNeridium = (val: number): string =>
+  val % 1 !== 0 ? val.toFixed(1) : Math.round(val).toLocaleString();
+
 export const TooltipCostSection: React.FC<TooltipCostSectionProps> = ({ diagnostics, costs }) => (
   <div className="tooltip-cost-section mb-2.5">
     <div className="tooltip-cost-header">STOCKPILE COMMITMENT:</div>
@@ -104,8 +107,8 @@ export const TooltipCostSection: React.FC<TooltipCostSectionProps> = ({ diagnost
           style={{ color: (diagnostics.deficitNeridium ?? 0) > 0 ? undefined : '#c084fc' }}
         >
           <NeridiumIcon className="w-3.5 h-3.5 flex-shrink-0" />
-          <span>NERIDIUM: {(costs.neridium ?? diagnostics.costNeridium ?? 0).toLocaleString()}</span>
-          {(diagnostics.deficitNeridium ?? 0) > 0 && ` (-${Math.round(diagnostics.deficitNeridium!).toLocaleString()})`}
+          <span>NERIDIUM: {fmtNeridium(costs.neridium ?? diagnostics.costNeridium ?? 0)}</span>
+          {(diagnostics.deficitNeridium ?? 0) > 0 && ` (-${fmtNeridium(diagnostics.deficitNeridium!)})`}
         </span>
       )}
     </div>
@@ -172,16 +175,21 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
       {/* ========================================================= */}
       {actionType === 'BUILD_SHIP' && (() => {
         const activeStation = payload.selectedStation ?? selectedShip;
-        const shipClass = payload.role || payload.code || payload.name;
+        const shipClass = payload.shipKey || payload.role || payload.code || payload.name;
 
         // Primary Shipyard Diagnostic Resolution
         const diagnostic = resolveShipyardDiagnostics(shipClass, activeStation, engine);
+        const hullFaction =
+          diagnostic.isProxyOrder && activeStation?.factionId
+            ? activeStation.factionId
+            : engine.playerFaction;
 
         const validation = validateShipBuild(
           activeStation,
           shipClass,
           hqResources,
-          engine.getResearchState()
+          engine.getResearchState(),
+          hullFaction
         );
 
         const reqMet = diagnostic.costM || payload.metallic || 0;
@@ -192,9 +200,16 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
         const curOrg = hqResources.organic ?? 0;
         const deficitOrg = diagnostic.deficitO;
 
-        const reqNer = diagnostic.costNeridium || payload.neridiumCost || 0;
+        const reqNer = diagnostic.costNeridium ?? payload.neridiumCost ?? 0;
         const curNer = (hqResources as any).neridium ?? 0;
-        const deficitNer = diagnostic.deficitNeridium ?? Math.max(0, reqNer - curNer);
+        const deficitNer = diagnostic.deficitNeridium ?? Math.max(0, Math.round((reqNer - curNer) * 10) / 10);
+
+        const resolvedSpecs = diagnostic.specs || payload.specs;
+        const effectiveBuildTime = diagnostic.buildTime ?? payload.buildTime ?? 0;
+        const salvoVolleys =
+          resolvedSpecs && resolvedSpecs.tubes > 0 && resolvedSpecs.missilesMax
+            ? Math.round(resolvedSpecs.missilesMax / resolvedSpecs.tubes)
+            : 0;
 
         const tonnageClass = payload.tierCategory
           ? `${payload.tierCategory} CLASS HULL`
@@ -246,31 +261,35 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
             </p>
 
             {/* Tactical Specifications Grid */}
-            {payload.specs && (
+            {resolvedSpecs && (
               <div className="grid grid-cols-2 gap-1.5 bg-slate-950/70 border border-slate-800/80 rounded p-1.5 mb-2.5 text-[10px]">
                 <div className="flex justify-between items-center px-1">
                   <span className="text-slate-500">Hull Armor:</span>
-                  <span className="text-emerald-400 font-bold">{(payload.specs.hull ?? 0).toLocaleString()} HP</span>
+                  <span className="text-emerald-400 font-bold">{(resolvedSpecs.hull ?? 0).toLocaleString()} HP</span>
                 </div>
                 <div className="flex justify-between items-center px-1">
                   <span className="text-slate-500">Deflector:</span>
-                  <span className="text-cyan-400 font-bold">{(payload.specs.shield ?? 0) > 0 ? `${(payload.specs.shield ?? 0).toLocaleString()} HP` : 'None'}</span>
+                  <span className="text-cyan-400 font-bold">{(resolvedSpecs.shield ?? 0) > 0 ? `${(resolvedSpecs.shield ?? 0).toLocaleString()} HP` : 'None'}</span>
                 </div>
                 <div className="flex justify-between items-center px-1">
-                  <span className="text-slate-500">Missile Tubes:</span>
-                  <span className="text-rose-400 font-bold">{(payload.specs.tubes ?? 0) > 0 ? `${payload.specs.tubes} Tubes` : 'None'}</span>
+                  <span className="text-slate-500">Missile Salvo:</span>
+                  <span className="text-rose-400 font-bold">{(resolvedSpecs.tubes ?? 0) > 0 ? `${resolvedSpecs.tubes} Tubes` : 'None'}</span>
+                </div>
+                <div className="flex justify-between items-center px-1">
+                  <span className="text-slate-500">Magazine:</span>
+                  <span className={`font-bold ${salvoVolleys > 0 && salvoVolleys <= 4 ? 'text-amber-300' : 'text-slate-200'}`}>
+                    {(resolvedSpecs.missilesMax ?? 0) > 0
+                      ? `${resolvedSpecs.missilesMax}${salvoVolleys > 0 ? ` (${salvoVolleys}x)` : ''}`
+                      : 'None'}
+                  </span>
                 </div>
                 <div className="flex justify-between items-center px-1">
                   <span className="text-slate-500">Point-Defense:</span>
-                  <span className="text-amber-400 font-bold">{(payload.specs.pdBeams ?? 0) > 0 ? `${payload.specs.pdBeams}x PDPLA` : 'None'}</span>
+                  <span className="text-amber-400 font-bold">{(resolvedSpecs.pdBeams ?? 0) > 0 ? `${resolvedSpecs.pdBeams}x PDPLA` : 'None'}</span>
                 </div>
                 <div className="flex justify-between items-center px-1">
                   <span className="text-slate-500">Max Velocity:</span>
-                  <span className="text-slate-300 font-bold">{payload.specs.speed ?? 0} km/s</span>
-                </div>
-                <div className="flex justify-between items-center px-1">
-                  <span className="text-slate-500">Strike Range:</span>
-                  <span className="text-slate-300 font-bold">{(payload.specs.range ?? 0) > 0 ? `${payload.specs.range} km` : 'Mining Range'}</span>
+                  <span className="text-slate-300 font-bold">{resolvedSpecs.speed ?? 0} km/s</span>
                 </div>
               </div>
             )}
@@ -301,10 +320,13 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
             {/* 4. Cost & Stockpile Matrix */}
             <div className="bg-slate-900/90 border border-slate-800 rounded p-2 mb-2 text-[10px] space-y-1.5">
               <div className="flex items-center justify-between font-bold text-slate-400 border-b border-slate-800/80 pb-1">
-                <span>MATERIAL RESERVES MATRIX</span>
-                <span className="text-slate-500 font-mono flex items-center gap-1">
+                <span>
+                  MATERIAL RESERVES MATRIX
+                  {payload.parallelSlots && payload.parallelSlots > 1 ? ` • ${payload.parallelSlots} SLIPS` : ''}
+                </span>
+                <span className="text-slate-400 font-mono flex items-center gap-1">
                   <Clock className="w-3 h-3" />
-                  {payload.buildTime ?? 0}s build cycle
+                  {effectiveBuildTime}s build cycle
                 </span>
               </div>
 
@@ -360,14 +382,14 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
                     Neridium Rare Byproduct:
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-slate-400">{reqNer.toLocaleString()}</span>
+                    <span className="text-slate-400">{fmtNeridium(reqNer)}</span>
                     <span className="text-slate-600">/</span>
-                    <span className={`font-bold ${deficitNer === 0 ? 'text-purple-300' : 'text-slate-300'}`}>
-                      {Math.round(curNer).toLocaleString()}
+                    <span className={`font-bold ${deficitNer <= 0 ? 'text-purple-300' : 'text-slate-300'}`}>
+                      {fmtNeridium(curNer)}
                     </span>
                     {deficitNer > 0 ? (
                       <span className="text-rose-400 font-bold font-mono ml-1">
-                        (-{Math.round(deficitNer).toLocaleString()})
+                        (-{fmtNeridium(deficitNer)})
                       </span>
                     ) : (
                       <span className="text-emerald-400 text-[9px] ml-1">[OK]</span>
@@ -382,7 +404,7 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
               <div className="flex items-center justify-between px-2 py-1 bg-cyan-950/50 border border-cyan-500/40 rounded mb-2 text-[10px] text-cyan-300">
                 <span className="flex items-center gap-1 font-bold">
                   <Clock className="w-3 h-3 animate-spin text-cyan-400" />
-                  Active Hull Fabrication:
+                  Active Hull Fabrication{payload.activeSlipLabel ? ` [${payload.activeSlipLabel}]` : ''}:
                 </span>
                 <span className="font-mono font-bold text-emerald-400">
                   {payload.activeBuilding.buildTimeRemaining.toFixed(1)}s remaining
@@ -392,8 +414,10 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
 
             {/* Controls Footer */}
             <div className="flex items-center justify-between border-t border-slate-800/80 pt-1.5 text-[9px]">
-              {diagnostic.isAvailable && validation.valid ? (
-                <span className="text-cyan-400 font-bold">[L-CLICK] Queue Fabrication</span>
+              {diagnostic.isAvailable && (validation.valid || diagnostic.isProxyOrder) ? (
+                <span className="text-cyan-400 font-bold">
+                  {diagnostic.isProxyOrder ? '[L-CLICK] Commission Proxy Hull (+10% Ally Fee)' : '[L-CLICK] Queue Fabrication'}
+                </span>
               ) : (
                 <span className="text-rose-400 font-bold">[FABRICATION BLOCKED - REVIEW DIAGNOSTICS]</span>
               )}
@@ -411,6 +435,9 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
       {actionType === 'BUILD_STRUCTURE' && (() => {
         const structKey = payload.structureType || payload.type || payload.code || payload.name;
         const structDiag = resolveStructureDiagnostics(structKey, engine);
+        const isGarnPod = structKey === 'GARN_MISSILE_POD' || structDiag.code === 'SDMP';
+        const hasGarnArtilleryTech =
+          engine.unlockedTechs?.has('mil-t5-torpedo') || engine.unlockedTechs?.has('mil-t5');
 
         const reqMet = structDiag.costM;
         const curMet = hqResources.metallic ?? 0;
@@ -464,6 +491,15 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
             <p className="text-[11px] text-slate-300 leading-relaxed mb-2.5">
               {payload.description || structDiag.trait}
             </p>
+
+            {isGarnPod && (
+              <div className="px-2 py-1.5 bg-emerald-950/50 border border-emerald-500/40 rounded mb-2.5 text-[10px] leading-snug text-emerald-200">
+                <span className="font-bold text-emerald-400 block uppercase text-[9px]">
+                  System Artillery Guidance ({hasGarnArtilleryTech ? 'INTRA-SYSTEM UNLOCKED' : 'LOCAL RANGE — REQ MIL TIER V'})
+                </span>
+                Requires confirmed 3.5x allied radar lock (never passive blobs); missiles self-destruct if lock is lost. 95% accuracy up to 8M km, decaying to 5% at extreme system edge.
+              </div>
+            )}
 
             {/* Mooring & Gravity Well Requirement */}
             <div className="flex items-start gap-1.5 px-2 py-1.5 bg-slate-900/90 border border-cyan-500/40 rounded mb-2.5 text-[10px]">

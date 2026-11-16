@@ -67,18 +67,27 @@ export const HULL_UNLOCK_REQUIREMENTS: Record<string, string> = {
   DD: 'mil-t1',
   LIGHT_CRUISER: 'mil-t2',
   CL: 'mil-t2',
+  CRUISER: 'mil-t2',
+  GARN_CRUISER: 'mil-t2',
+  CR: 'mil-t2',
   HEAVY_CRUISER: 'mil-t4',
   CH: 'mil-t4',
   BATTLECRUISER: 'mil-t6',
   BC: 'mil-t6',
   BATTLESHIP: 'mil-t8',
   BB: 'mil-t8',
+  CARRIER: 'mil-t8',
+  ESCORT_CARRIER: 'mil-t8',
+  CV: 'mil-t8',
+  CVE: 'mil-t8',
   DREADNOUGHT: 'mil-t10',
   DN: 'mil-t10',
+  SUPER_CARRIER: 'mil-t10',
+  CVF: 'mil-t10',
   CITY_SHIP: 'mil-t10',
   CS: 'mil-t10',
-  LIAAL_LIGHT: 'mil-t1',
-  'L-WS': 'mil-t1',
+  LIAAL_LIGHT: '',
+  'L-WS': '',
   LIAAL_MEDIUM: 'mil-t4',
   'M-WS': 'mil-t4',
   LIAAL_HEAVY: 'mil-t8',
@@ -2160,77 +2169,91 @@ export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefini
     const node: TechNodeDefinition = { ...baseNode };
 
     if (facNorm === 'GARN') {
-      // Garn Hegemony: Fortress bastions, +65% armor, +35% shields, +50% metallic, -20% organic
       node.costMetallic = Math.round(node.costMetallic * 1.50);
       node.costOrganic = Math.round(node.costOrganic * 0.80);
       if (node.id === 'mil-t1') {
         node.name = 'Garn Escort & Line Battery Clearance';
         node.description = 'Heavily armored line escort chassis and integrated point-defense missile telemetry.';
-      } else if (node.id === 'mil-t1-armor' || node.id === 'mil-t2-bulkhead' || node.id === 'mil-t4-armor' || node.id === 'mil-t8-armor') {
+      } else if (node.id === 'mil-t2') {
+        node.name = 'Garn Unified Line Cruiser [CR] Certification';
+        node.effects = 'Unlocks Unified Garn Line Cruiser [CR] in Shipyards.';
+      } else if (node.id === 'mil-t5-torpedo') {
+        node.name = 'Garn Intra-System Telemetry Grid';
+        node.code = 'GARN-ITG';
+        node.description = 'System-wide active radar datalink enabling Ring Citadel HQ and Garn Missile Pods to fire radar-locked artillery across the entire star system.';
+        node.effects = 'UNLOCKS Intra-System Missile Artillery Range on Ring Citadel HQ & Garn Missile Pods (requires continuous active radar lock; accuracy decays past 8M km).';
+      } else if (node.id === 'mil-t1-armor' || node.id === 'mil-t2-bulkhead' || node.id === 'mil-t4-composites') {
         node.name = `Garn Bastion Plate ${node.tier > 1 ? `Mark ${node.tier}` : 'Alpha'}`;
         node.effects = 'Passive Composite Armor HP +15% and Point-Defense Interception +5%';
       } else if (node.id === 'mil-t1-defgrid' || node.id === 'exp-t6') {
-        node.name = 'Garn Theater Fortress Bastion Array';
-        node.description = 'Extreme-range missile defense grid with over-the-horizon active radar lock telemetry.';
+        node.name = 'Garn Theater Defense Pod Authorization';
+        node.description = 'Authorizes Garn Missile Pods and fortified orbital batteries (local 2,400km range until Tier 5 Telemetry Grid).';
+        node.effects = 'Unlocks Garn Missile Pods, Missile Batteries & Point-Defense Platforms.';
       } else if (node.id === 'mil-t10') {
         node.name = 'Garn Citadel Dreadnought Blueprint';
         node.description = 'Impenetrable fortress dreadnought with massive kinetic siege batteries and heavy barrier shields.';
       }
     } else if (facNorm === 'ALDONAH') {
-      // Alondahan Monarchy: Slab armor, brawler close-quarters, +50% refinery conversion, -10% metallic, +20% organic
-      node.costMetallic = Math.round(node.costMetallic * 0.90);
-      node.costOrganic = Math.round(node.costOrganic * 1.20);
-      if (node.id === 'civ-t1-smelt' || node.id === 'civ-t2' || node.id === 'civ-t4-refine' || node.id === 'civ-t6-slag') {
-        node.name = `Alondahan Superheated Crucible ${node.tier > 1 ? `Tier ${node.tier}` : 'Alpha'}`;
+      node.costMetallic = Math.round(node.costMetallic * 0.85);
+      node.costOrganic = Math.round(node.costOrganic * 1.10);
+      if (node.id === 'civ-t6') {
+        node.name = 'Alondahan Royal Foundry Forges I';
+        node.effects = 'Refinery Metallic Output +15% AND accelerates Aldonah Ship Build Time to 0.90x.';
+      } else if (node.id === 'civ-t8') {
+        node.name = 'Alondahan Parallel Foundry Slipways II';
+        node.effects = 'UNLOCKS 2 Parallel Build Slots on Medium/Heavy Shipyards AND accelerates Aldonah Ship Build Time to 0.78x.';
+      } else if (node.id === 'civ-t10') {
+        node.name = 'Alondahan Grand Crucible Mass-Foundries III';
+        node.effects = 'System-wide Refining Apex AND accelerates Aldonah Ship Build Time to 0.65x.';
+      } else if (node.id === 'civ-t2' || node.id === 'civ-t4') {
+        node.name = `Alondahan Superheated Crucible Tier ${node.tier}`;
         node.effects = 'Refinery Ore Conversion Throughput +50% and Smelting Heat Tolerance';
-      } else if (node.id === 'mil-t1-armor' || node.id === 'mil-t3-citadel' || node.id === 'mil-t7-armor') {
+      } else if (node.id === 'mil-t1-armor' || node.id === 'mil-t7-ablation') {
         node.name = `Alondahan Slab Armor Laminate Tier ${node.tier}`;
-        node.effects = 'Armor Hit Points +20% and Flat Kinetic/Thermal Mitigation +10%';
+        node.effects = 'Armor Hit Points +20% and Flat Kinetic/Thermal Mitigation';
       } else if (node.id === 'mil-t1') {
         node.name = 'Alondahan Brawler Line Escort Authorization';
       }
     } else if (facNorm === 'YESTIRI') {
-      // Yestiri Sodality: Ring-ships, +40% resonant shields, +20% beam range, no frigates, DD unlocked at baseline
       if (node.id === 'mil-t1') {
         node.name = 'Yestiri Destroyer Hull (Baseline Active)';
         node.description = 'Annular ring chassis with open center; foundational escort ship already commissioned at baseline.';
-        node.effects = 'Immediate Baseline Access to DD Class Destroyer Ring Hull.';
-      } else if (node.id === 'mil-t1-shield' || node.id === 'mil-t3-shield' || node.id === 'mil-t5-barrier' || node.id === 'mil-t9-shield') {
-        node.name = `Annular Resonant Shield Matrix ${node.tier}`;
-        node.effects = 'Resonant Barrier Shield Capacity +25% and Harmonic Distortion Field';
+        node.effects = 'Baseline Access to DD Class Destroyer Ring Hull + +5% Fleet Shield Harmonics.';
+      } else if (node.id === 'mil-t8') {
+        node.name = 'Yestiri Apex Resonance Battleship Matrix';
+        node.effects = 'Unlocks BB Battleship with +25% Yestiri Late-Game Hull, Shield & Salvo Resonance.';
+      } else if (node.id === 'mil-t9-belts') {
+        node.name = 'Yestiri Harmonic Singularity Conduits';
+        node.effects = 'Capital Ship Armor +25% & +15% Resonant Beam Output across Tier 8–10 Capitals.';
       } else if (node.id === 'mil-t10') {
-        node.name = 'Yestiri City-Ship Civilization Citadel Protocol';
-        node.description = 'Self-contained mobile biosphere and supreme flagship constructed with 100 Neridium.';
+        node.name = 'Yestiri Jump-Capable City-Ship & Dreadnought Protocol';
+        node.description = 'Apex nomadic civilization flagship (FTL jump-capable) & Dreadnought hulls amplified by +25% Apex Resonance.';
+        node.effects = 'Unlocks DN Dreadnought & FTL-Capable CS City-Ship (+25% Hull/Shield/Weapon Output).';
       }
     } else if (facNorm === 'LIAAL') {
-      // Liaal Consortium: Proxy buy powers, 3 fragile warships (20/45/100 salvo), 2x cargo, 2.5x freighters, 30% terraforming discount
       if (node.id === 'mil-t1') {
-        node.name = 'L-WS Light Warship & Proxy Procurement Network';
-        node.effects = 'Unlocks Light Warship (20-Missile Salvo) + Proxy Commissioning of Allied Hulls.';
+        node.name = 'Consortium Allied Proxy Procurement Charter';
+        node.effects = 'L-WS Light Warship (28-Salvo, 3 Volleys) active at baseline + Allied Shipyard Proxy Commissioning (10% fee to ally).';
       } else if (node.id === 'mil-t4') {
-        node.name = 'M-WS Medium Warship 45-Salvo Battery';
-        node.effects = 'Unlocks Medium Warship (45-Missile Salvo) and Allied Cruiser Proxy Licensing.';
+        node.name = 'M-WS Medium Freighter Warship (56-Salvo)';
+        node.effects = 'Unlocks M-WS Medium Warship (56-Missile Salvo, 168-Round Hold) in Medium Shipyards.';
       } else if (node.id === 'mil-t8') {
-        node.name = 'H-WS Heavy Warship 100-Salvo Titan';
-        node.effects = 'Unlocks Heavy Warship (100-Missile Salvo) and Allied Capital Proxy Licensing.';
-      } else if (node.id === 'civ-t1' || node.id === 'civ-t3' || node.id === 'civ-t5' || node.id === 'civ-t7' || node.id === 'civ-t9') {
-        node.name = `Liaal Planetary Bio-Dome & Logistics Array ${node.tier}`;
-        node.effects = 'Colony Growth +50%, Cargo Capacity +100%, and Terraforming Cost Discount -30%';
+        node.name = 'H-WS Heavy Arsenal Freighter (110-Salvo)';
+        node.effects = 'Unlocks H-WS Heavy Warship (110-Missile Salvo, 330-Round Hold) in Heavy Shipyards.';
+      } else if (node.id === 'civ-t1' || node.id === 'civ-t3-sort' || node.id === 'civ-t5' || node.id === 'civ-t7' || node.id === 'civ-t9') {
+        node.name = `Liaal Planetary Bio-Dome & Trade Ledger ${node.tier}`;
+        node.effects = 'Colony Growth +50%, Cargo Capacity 200%, and Collier Rearm Throughput +50%';
       }
     } else if (facNorm === 'KOVAK') {
-      // Kovak Enclave: Volume over quality, 50% cost & build times, 40% durability, +10% swarm velocity
       node.costMetallic = Math.max(50, Math.round(node.costMetallic * 0.50));
       node.costOrganic = Math.max(20, Math.round(node.costOrganic * 0.50));
       node.totalTicks = Math.max(100, Math.round(node.totalTicks * 0.50));
       if (node.id === 'mil-t1') {
-        node.name = 'Kovak Swarm Frigate Rapid-Printing Matrix';
-        node.description = 'Angular rhomboid mass-fabrication templates for rapid swarm deployment at half resource cost.';
-      } else if (node.id === 'mil-t1-thruster' || node.id === 'mil-t3-maneuver' || node.id === 'mil-t5-prop' || node.id === 'mil-t7-vector') {
-        node.name = `Kovak Swarm Overdrive Thruster ${node.tier}`;
-        node.effects = 'Swarm Sublight Velocity +15% and Acceleration Curves +20%';
+        node.name = 'Kovak Dual-Slipway Swarm Destroyer Matrix';
+        node.description = 'Angular rhomboid mass-fabrication templates for rapid FG/DD swarm rushes at 50% cost and 0.85x build time.';
       } else if (node.id === 'civ-t1' || node.id === 'civ-t4' || node.id === 'civ-t8') {
-        node.name = `Mass-Fabrication Nano-Forge Tier ${node.tier}`;
-        node.effects = 'Universal Hull Fabrication Time -50% and Strategic Material Consumption Halved';
+        node.name = `Mass-Fabrication Stamping Hive Tier ${node.tier}`;
+        node.effects = '50% Ship & Neridium Costs; Dual Parallel Escort Slips (1.35x Capital Ship Build Time).';
       }
     }
 

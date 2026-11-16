@@ -10,7 +10,96 @@
  * - Point-Defense Lasers (R_PD = 1/12 * R_Missile): 200 km
  */
 
-import { SensorBlip, ShipEntity } from '../types';
+import {
+  SensorBlip,
+  ShipEntity,
+  VisibilityTier,
+  SensorCoverageBubble,
+  EntityDetectionLevel,
+  HostileVisibilityState,
+} from '../types';
+
+export type { VisibilityTier, SensorCoverageBubble, EntityDetectionLevel, HostileVisibilityState };
+
+/**
+ * Calculates active radar and passive detection radii.
+ * Active radar scales directly with radarMultiplier.
+ * Passive baseline is strictly 3x base radar, scaling independently with passiveMultiplier.
+ */
+export function calculateEntitySensors(
+  baseRadarRadius: number,
+  modifiers: { radarMultiplier?: number; passiveMultiplier?: number } = {}
+): { activeRadarR: number; passiveSensorR: number } {
+  const radarMult = modifiers.radarMultiplier || 1.0;
+  const passiveMult = modifiers.passiveMultiplier || 1.0;
+  const activeRadarR = Math.round(baseRadarRadius * radarMult);
+  const passiveSensorR = Math.round(baseRadarRadius * 3.0 * passiveMult);
+  return { activeRadarR, passiveSensorR };
+}
+
+/**
+ * Canonical base radar radii for vessels, stations, and platforms:
+ * - Player HQ Station: 14,000 km (Passive: 42,000 km)
+ * - Outpost / Sensor Relay: 16,000 km (Passive: 48,000 km)
+ * - Cruiser / Carrier / Capital: 10,000 km (Passive: 30,000 km)
+ * - Scout / Corvette: 8,000 km (Passive: 24,000 km)
+ * - Miner / Cargo / Escort Frigate: 6,000 km (Passive: 18,000 km)
+ */
+export function getBaseRadarRadius(entity: any): number {
+  if (!entity) return 6000;
+  if (typeof entity.baseRadar === 'number' && entity.baseRadar > 0) return entity.baseRadar;
+  if (typeof entity.baseRadarRadius === 'number' && entity.baseRadarRadius > 0) return entity.baseRadarRadius;
+
+  const role = (entity.role || entity.class || entity.shipClass || '').toUpperCase();
+  const name = (entity.name || entity.id || '').toUpperCase();
+
+  if (role === 'HQ' || name.includes('HQ') || entity.id === 'hq-station') {
+    return 14000;
+  }
+  if (
+    role === 'SENSOR_RELAY' ||
+    role === 'OUTPOST' ||
+    role === 'RELAY' ||
+    name.includes('RELAY') ||
+    name.includes('OUTPOST')
+  ) {
+    return 16000;
+  }
+  if (
+    role === 'CRUISER' ||
+    role === 'LIGHT_CRUISER' ||
+    role === 'HEAVY_CRUISER' ||
+    role === 'CARRIER' ||
+    role === 'SUPER_CARRIER' ||
+    role === 'BATTLECRUISER' ||
+    role === 'BATTLESHIP' ||
+    role === 'DREADNOUGHT' ||
+    role === 'CITY_SHIP' ||
+    role === 'CS' ||
+    role === 'BASTION' ||
+    role === 'CV' ||
+    role === 'CVF' ||
+    role === 'BB' ||
+    role === 'DN' ||
+    role === 'BC' ||
+    role === 'CA' ||
+    role === 'CL'
+  ) {
+    return 10000;
+  }
+  if (
+    role === 'SCOUT' ||
+    role === 'CORVETTE' ||
+    role === 'SC' ||
+    role === 'FS' ||
+    role === 'CT' ||
+    name.includes('SCOUT') ||
+    name.includes('CORVETTE')
+  ) {
+    return 8000;
+  }
+  return 6000;
+}
 
 export interface TacticalRanges {
   missileLockRangeKm: number;    // 2,400 km base
@@ -277,15 +366,27 @@ export function getAlliedSensorEmitters(state: GameState): SensorEmitter[] {
       if (s.systemId) ACTIVE_FRIENDLY_SYSTEMS.add(s.systemId);
 
       if (emitterCount >= MAX_EMITTERS) break;
+      const entityBase =
+        s.role === 'HQ'
+          ? (s.factionId === 'NOVAN' ? 21000 : 14000)
+          : s.structureType === 'POST_SENSOR_LG' || s.role === 'POST_SENSOR_LG'
+          ? 22000
+          : s.structureType === 'POST_SENSOR_MD' || s.role === 'POST_SENSOR_MD'
+          ? 16000
+          : s.structureType === 'POST_SENSOR_SM' || s.role === 'POST_SENSOR_SM'
+          ? 12000
+          : Math.max(baseRadar, s.baseRadar || 0);
+      const entRadar = entityBase * radarMult;
+      const entPassive = entityBase * 3.0 * passiveMult;
       const em = EMITTER_POOL[emitterCount++];
       em.id = s.id;
       em.name = s.name;
       em.x = s.pos?.x ?? (s as any).x ?? 0;
       em.y = s.pos?.y ?? (s as any).y ?? 0;
-      em.radarRange = radarRange;
-      em.radarRangeSq = radarRangeSq;
-      em.passiveRange = passiveRange;
-      em.passiveRangeSq = passiveRangeSq;
+      em.radarRange = entRadar;
+      em.radarRangeSq = entRadar * entRadar;
+      em.passiveRange = entPassive;
+      em.passiveRangeSq = entPassive * entPassive;
       em.systemId = s.systemId;
       EMITTERS_SCRATCH.push(em);
     }
@@ -301,15 +402,25 @@ export function getAlliedSensorEmitters(state: GameState): SensorEmitter[] {
       if (st.systemId) ACTIVE_FRIENDLY_SYSTEMS.add(st.systemId);
 
       if (emitterCount >= MAX_EMITTERS) break;
+      const stBase =
+        st.structureType === 'POST_SENSOR_LG' || st.role === 'POST_SENSOR_LG'
+          ? 22000
+          : st.structureType === 'POST_SENSOR_MD' || st.role === 'POST_SENSOR_MD'
+          ? 16000
+          : st.structureType === 'POST_SENSOR_SM' || st.role === 'POST_SENSOR_SM'
+          ? 12000
+          : Math.max(baseRadar, st.baseRadar || 0);
+      const stRadar = stBase * radarMult;
+      const stPassive = stBase * 3.0 * passiveMult;
       const em = EMITTER_POOL[emitterCount++];
       em.id = st.id;
       em.name = st.name;
       em.x = st.pos?.x ?? (st as any).x ?? 0;
       em.y = st.pos?.y ?? (st as any).y ?? 0;
-      em.radarRange = radarRange;
-      em.radarRangeSq = radarRangeSq;
-      em.passiveRange = passiveRange;
-      em.passiveRangeSq = passiveRangeSq;
+      em.radarRange = stRadar;
+      em.radarRangeSq = stRadar * stRadar;
+      em.passiveRange = stPassive;
+      em.passiveRangeSq = stPassive * stPassive;
       em.systemId = st.systemId;
       EMITTERS_SCRATCH.push(em);
     }

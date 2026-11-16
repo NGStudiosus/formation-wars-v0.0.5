@@ -7,9 +7,52 @@ export { type TacticalRanges, BASE_TACTICAL_RANGES };
 
 export interface TargetingContext {
   ships: ShipEntity[];
+  shipById?: Map<string, ShipEntity>;
   missiles: MissileEntity[];
   effectiveMissileRange: number;
+  requireActiveRadarBeyondRange?: number;
   isTargetInFriendlyVisualRange?: (pos: Vec2D) => boolean;
+}
+
+/**
+ * Verifies whether a firing unit has confirmed active radar lock (3.5x radar, never passive blip) on candidate.
+ */
+export function hasConfirmedAlliedRadarLock(
+  shooter: ShipEntity,
+  candidate: ShipEntity,
+  allShips: ShipEntity[]
+): boolean {
+  if (!shooter || !candidate) return false;
+  if (shooter.systemId && candidate.systemId && shooter.systemId !== candidate.systemId) {
+    return false;
+  }
+  if (shooter.faction === 'FRIENDLY') {
+    const tier = candidate.visibilityTier;
+    return (tier === 'RADAR' || tier === 'FULL') && candidate.visibilityState !== 'BLIP_ONLY' && candidate.visibilityState !== 'HIDDEN';
+  }
+  // For AI / hostile shooters: verify at least one living allied vessel/station in the same system has active radar lock on candidate
+  const len = allShips.length;
+  for (let i = 0; i < len; i++) {
+    const ally = allShips[i];
+    if (!ally || ally.hullState === 'DESTROYED' || ally.isUnderConstruction) continue;
+    if (ally.systemId && candidate.systemId && ally.systemId !== candidate.systemId) continue;
+    if (areShipsHostile(shooter, ally)) continue;
+    // Pirates are neutral to pirates, not radar allies of sovereign factions
+    const allyIsPirate = Boolean(ally.isPirate || ally.factionId === 'PIRATE');
+    const shooterIsPirate = Boolean(shooter.isPirate || shooter.factionId === 'PIRATE');
+    if (allyIsPirate !== shooterIsPirate) continue;
+    const radarR =
+      ally.radarRange ||
+      (ally.role === 'HQ'
+        ? (ally.factionId === 'NOVAN' ? 21000 : 14000)
+        : BASE_TACTICAL_RANGES.radarRangeKm);
+    const dx = candidate.pos.x - ally.pos.x;
+    const dy = candidate.pos.y - ally.pos.y;
+    if (dx * dx + dy * dy <= radarR * radarR) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Module-scoped scratch vectors to eliminate dynamic object allocations
@@ -131,47 +174,59 @@ export function acquireTargets(
 
     const isGarnRing = Boolean(ship.isGarnRing || (ship.role === 'HQ' && (ship.factionId === 'GARN' || (ship.faction as any) === 'GARN')));
     const ringRadius = isGarnRing ? (ship.radius || 700) : 0;
+    const radarGateDist = context.requireActiveRadarBeyondRange ?? 0;
+    const radarGateDistSq = radarGateDist > 0 ? radarGateDist * radarGateDist : 0;
 
     // 1. TARGET-STICKINESS CHECK
-    // If the ship already holds a designated target, verify its validity in O(1) to O(N) single-lookup
-    // without broad-phase scanning all hostiles.
+    // Verify existing locked target in O(1) via shipById map (with linear fallback)
     if (ship.targetEntityId) {
-      for (let i = 0; i < shipCount; i++) {
-        const candidate = allShips[i];
-        if (candidate.id === ship.targetEntityId) {
-          const candidateAlive = candidate.hullState !== 'DESTROYED' && candidate.hullHp > 0;
-          const candidateHostile = areShipsHostile(ship, candidate);
-          const disableAllowed = !(doctrine === 'DISABLE' && (candidate.hullState === 'CRIPPLED' || candidate.hullState === 'DISABLED'));
-          const visualAllowed = !(
-            ship.faction === 'FRIENDLY' &&
-            context.isTargetInFriendlyVisualRange &&
-            !context.isTargetInFriendlyVisualRange(candidate.pos)
-          );
-
-          if (candidateAlive && candidateHostile && disableAllowed && visualAllowed) {
-            scratchDx = candidate.pos.x - ship.pos.x;
-            scratchDy = candidate.pos.y - ship.pos.y;
-            if (ringRadius > 0) {
-              const rawDist = Math.hypot(scratchDx, scratchDy);
-              const effectiveDist = Math.max(0, rawDist - ringRadius);
-              scratchDistSq = effectiveDist * effectiveDist;
-            } else {
-              scratchDistSq = scratchDx * scratchDx + scratchDy * scratchDy;
-            }
-
-            // Target remains within engagement envelope (or active radar envelope for NPC pursuit): keep lock!
-            const maxPersistSq = ship.npcPatrolState?.behaviorState === 'PURSUIT_ENGAGE'
-              ? Math.max(scratchMaxPersistenceSq, 8400.0 * 8400.0)
-              : scratchMaxPersistenceSq;
-            if (scratchDistSq <= maxPersistSq) {
-              return candidate;
-            }
+      let candidate: ShipEntity | undefined = context.shipById
+        ? context.shipById.get(ship.targetEntityId)
+        : undefined;
+      if (!candidate && !context.shipById) {
+        for (let i = 0; i < shipCount; i++) {
+          if (allShips[i].id === ship.targetEntityId) {
+            candidate = allShips[i];
+            break;
           }
-          break;
         }
       }
 
-      // Target destroyed, crippled under DISABLE doctrine, or escaped 1.20x envelope
+      if (candidate) {
+        const candidateAlive = candidate.hullState !== 'DESTROYED' && candidate.hullHp > 0;
+        const candidateHostile = areShipsHostile(ship, candidate);
+        const disableAllowed = !(doctrine === 'DISABLE' && (candidate.hullState === 'CRIPPLED' || candidate.hullState === 'DISABLED'));
+
+        if (candidateAlive && candidateHostile && disableAllowed) {
+          scratchDx = candidate.pos.x - ship.pos.x;
+          scratchDy = candidate.pos.y - ship.pos.y;
+          if (ringRadius > 0) {
+            const rawDist = Math.hypot(scratchDx, scratchDy);
+            const effectiveDist = Math.max(0, rawDist - ringRadius);
+            scratchDistSq = effectiveDist * effectiveDist;
+          } else {
+            scratchDistSq = scratchDx * scratchDx + scratchDy * scratchDy;
+          }
+
+          const requiresRadarAtThisDist = radarGateDistSq > 0 && scratchDistSq > radarGateDistSq;
+          const radarOrVisualAllowed = requiresRadarAtThisDist
+            ? hasConfirmedAlliedRadarLock(ship, candidate, allShips)
+            : !(
+                ship.faction === 'FRIENDLY' &&
+                context.isTargetInFriendlyVisualRange &&
+                !context.isTargetInFriendlyVisualRange(candidate.pos)
+              );
+
+          const maxPersistSq = ship.npcPatrolState?.behaviorState === 'PURSUIT_ENGAGE'
+            ? Math.max(scratchMaxPersistenceSq, 8400.0 * 8400.0)
+            : scratchMaxPersistenceSq;
+          if (radarOrVisualAllowed && scratchDistSq <= maxPersistSq) {
+            return candidate;
+          }
+        }
+      }
+
+      // Target destroyed, crippled under DISABLE doctrine, lost radar lock, or escaped 1.20x envelope
       ship.targetEntityId = null;
     }
 
@@ -204,13 +259,6 @@ export function acquireTargets(
       if (doctrine === 'DISABLE' && (candidate.hullState === 'CRIPPLED' || candidate.hullState === 'DISABLED')) {
         continue;
       }
-      if (
-        ship.faction === 'FRIENDLY' &&
-        context.isTargetInFriendlyVisualRange &&
-        !context.isTargetInFriendlyVisualRange(candidate.pos)
-      ) {
-        continue;
-      }
 
       scratchDx = candidate.pos.x - ship.pos.x;
       scratchDy = candidate.pos.y - ship.pos.y;
@@ -222,10 +270,24 @@ export function acquireTargets(
         scratchDistSq = scratchDx * scratchDx + scratchDy * scratchDy;
       }
 
-      if (scratchDistSq <= scratchEnvelopeSq && scratchDistSq < scratchClosestDistSq) {
-        scratchClosestDistSq = scratchDistSq;
-        scratchBestTarget = candidate;
+      if (scratchDistSq > scratchEnvelopeSq || scratchDistSq >= scratchClosestDistSq) {
+        continue;
       }
+
+      if (radarGateDistSq > 0 && scratchDistSq > radarGateDistSq) {
+        if (!hasConfirmedAlliedRadarLock(ship, candidate, allShips)) {
+          continue;
+        }
+      } else if (
+        ship.faction === 'FRIENDLY' &&
+        context.isTargetInFriendlyVisualRange &&
+        !context.isTargetInFriendlyVisualRange(candidate.pos)
+      ) {
+        continue;
+      }
+
+      scratchClosestDistSq = scratchDistSq;
+      scratchBestTarget = candidate;
     }
 
     if (scratchBestTarget) {
@@ -246,13 +308,6 @@ export function acquireTargets(
       if (doctrine === 'DISABLE' && (candidate.hullState === 'CRIPPLED' || candidate.hullState === 'DISABLED')) {
         continue;
       }
-      if (
-        ship.faction === 'FRIENDLY' &&
-        context.isTargetInFriendlyVisualRange &&
-        !context.isTargetInFriendlyVisualRange(candidate.pos)
-      ) {
-        continue;
-      }
 
       scratchDx = candidate.pos.x - ship.pos.x;
       scratchDy = candidate.pos.y - ship.pos.y;
@@ -265,21 +320,38 @@ export function acquireTargets(
       }
       if (scratchDistSq > scratchEnvelopeSq) continue;
 
+      if (radarGateDistSq > 0 && scratchDistSq > radarGateDistSq) {
+        if (!hasConfirmedAlliedRadarLock(ship, candidate, allShips)) {
+          continue;
+        }
+      } else if (
+        ship.faction === 'FRIENDLY' &&
+        context.isTargetInFriendlyVisualRange &&
+        !context.isTargetInFriendlyVisualRange(candidate.pos)
+      ) {
+        continue;
+      }
+
       let isActivelyAttacking = candidate.targetEntityId === ship.id;
 
       // Check if hostile is attacking allied escort within defensive sphere
       if (!isActivelyAttacking && candidate.targetEntityId) {
-        for (let a = 0; a < shipCount; a++) {
-          const ally = allShips[a];
-          if (ally.id === candidate.targetEntityId) {
-            if (!areShipsHostile(ship, ally) && ally.hullState !== 'DESTROYED') {
-              scratchThreatDx = ally.pos.x - ship.pos.x;
-              scratchThreatDy = ally.pos.y - ship.pos.y;
-              if (scratchThreatDx * scratchThreatDx + scratchThreatDy * scratchThreatDy <= defensiveSphereSq) {
-                isActivelyAttacking = true;
-              }
+        let ally: ShipEntity | undefined = context.shipById
+          ? context.shipById.get(candidate.targetEntityId)
+          : undefined;
+        if (!ally && !context.shipById) {
+          for (let a = 0; a < shipCount; a++) {
+            if (allShips[a].id === candidate.targetEntityId) {
+              ally = allShips[a];
+              break;
             }
-            break;
+          }
+        }
+        if (ally && !areShipsHostile(ship, ally) && ally.hullState !== 'DESTROYED') {
+          scratchThreatDx = ally.pos.x - ship.pos.x;
+          scratchThreatDy = ally.pos.y - ship.pos.y;
+          if (scratchThreatDx * scratchThreatDx + scratchThreatDy * scratchThreatDy <= defensiveSphereSq) {
+            isActivelyAttacking = true;
           }
         }
       }

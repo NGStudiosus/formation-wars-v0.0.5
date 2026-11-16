@@ -49,7 +49,7 @@ import {
   HqTypeDefinition,
   HomeworldTypeDefinition,
 } from './hqRegistry';
-import { FACTION_REGISTRY, ALL_FACTION_IDS } from './factions/factionRegistry';
+import { FACTION_REGISTRY, ALL_FACTION_IDS, getFactionDoctrine } from './factions/factionRegistry';
 import { processRefineryOre } from './economy';
 import { state as globalState, getOperationalLabCounts, setGlobalGalaxyData, GameStatus } from '../state/gameState';
 import { generateGalaxy, generateSingleSystem } from './solarSystem';
@@ -81,7 +81,7 @@ import {
   auditJumpViability,
 } from './jumpEngine';
 import { clampAngularSlew } from './kinematics';
-import { handleBuildShip } from './shipyardController';
+import { handleBuildShip, getShipyardParallelSlots, SHIP_CONFIGS, queueProduction } from './shipyardController';
 import {
   STRUCTURE_CATALOG,
   createGhostStructureEntity,
@@ -168,7 +168,7 @@ import {
 } from './minerController';
 import { hermiteInterpolate, distSq, normalize, computeSplineTangents } from './hermite';
 import { createDefaultShips } from './scenarios';
-import { getShipHullSpec, getShipArmament, applyShipArmament, applyShipKinematics, getShipKinematics, SHIP_PROTOTYPES } from './shipPrototypes';
+import { getShipHullSpec, getShipArmament, applyShipArmament, applyShipKinematics, getShipKinematics, SHIP_PROTOTYPES, SHIP_HULL_SPECS } from './shipPrototypes';
 import {
   updateCombatTick,
   updateShipCombatTick,
@@ -198,23 +198,10 @@ import {
 import { generatePirateFaction, spawnSystemHostiles, steerTowards, updateInnerPlanetaryPatrol } from './pirates';
 import { PlanetEntity } from './celestialTypes';
 import { initNPCPatrolState, updateNPCPatrol, handleNPCOnArrival } from './npcController';
-import { areShipsHostile } from './targetingSystem';
+import { areShipsHostile, hasConfirmedAlliedRadarLock } from './targetingSystem';
 import { BASE_TACTICAL_RANGES, updateSensorsAndFogOfWar } from './sensorController';
-import { updateSensorVisibility } from './sensors';
 import { AsteroidSpatialStore } from './spatialBuffer';
 import { K_SCALE, HQ_CONFIG, DEFAULT_MISSILE_SPEED, DEFAULT_CM_SPEED } from './systemConstants';
-import {
-  createOrdnanceBuffers,
-  updateMissilesSOA,
-  updateCounterMissilesSOA,
-  removeMissileSOA,
-  MAX_MISSILES,
-  MAX_CMS,
-  ORDNANCE_STATUS,
-  type MissileStoreSOA,
-  type CounterMissileStoreSOA,
-} from './ordnanceSOA';
-import { OrdnanceBridge } from './ordnanceBridge';
 
 export { DEFAULT_MISSILE_SPEED, DEFAULT_CM_SPEED };
 export const DEFAULT_CM_RANGE = 140.0 * K_SCALE;       // 630.0 km (scaled 4.5x)
@@ -223,10 +210,9 @@ export const CM_INTERCEPT_DIST_SQ = (18.0 * K_SCALE) * (18.0 * K_SCALE); // Prox
 
 export class SimulationEngine {
   public ships: ShipEntity[] = [];
+  public shipById: Map<string, ShipEntity> = new Map();
   public missiles: MissileEntity[] = [];
   public counterMissiles: CounterMissileEntity[] = [];
-  public ordnanceSOA = createOrdnanceBuffers(MAX_MISSILES, MAX_CMS);
-  public ordnanceBridge = new OrdnanceBridge(this.ordnanceSOA.missiles, this.ordnanceSOA.cms);
   public detonations: SpaceDetonation[] = [];
   public asteroids: AsteroidEntity[] = [];
   public asteroidSpatialStore: AsteroidSpatialStore = new AsteroidSpatialStore();
@@ -272,8 +258,80 @@ export class SimulationEngine {
   private cmIdCounter = 0;
   private logIdCounter = 0;
   private hostileAutoFireTimer = 0;
-  private vanguardRespawnTimer = 0;
   public scraps: ScrapEntity[] = [];
+
+  private _liveShipMap: Map<string, ShipEntity> = new Map();
+  private _liveMissileMap: Map<string, MissileEntity> = new Map();
+  private _activeHostileMissiles: MissileEntity[] = [];
+  private _hqCache: ShipEntity | undefined = undefined;
+  private _structuresCache: ShipEntity[] = [];
+  private _hostilesCache: ShipEntity[] = [];
+  private _entityCacheLen: number = -1;
+  private _entityCacheDirty: boolean = true;
+
+  public invalidateEntityIndexes(): void {
+    this._entityCacheDirty = true;
+  }
+
+  public rebuildEntityIndexes(): void {
+    this.shipById.clear();
+    this._liveShipMap.clear();
+    this._structuresCache.length = 0;
+    this._hostilesCache.length = 0;
+    this._hqCache = undefined;
+
+    const list = this.ships;
+    const len = Array.isArray(list) ? list.length : 0;
+    for (let i = 0; i < len; i++) {
+      const s = list[i];
+      if (!s) continue;
+      this.shipById.set(s.id, s);
+      const alive = s.hullState !== 'DESTROYED';
+      if (alive) {
+        this._liveShipMap.set(s.id, s);
+        if (!this._hqCache && s.role === 'HQ' && s.faction === 'FRIENDLY') {
+          this._hqCache = s;
+        }
+      }
+      if (
+        s.role === 'HQ' ||
+        s.role === 'SY_LIGHT' ||
+        s.role === 'SY_MEDIUM' ||
+        s.role === 'SY_HEAVY' ||
+        s.isStationary ||
+        s.isStructure ||
+        s.isUnderConstruction
+      ) {
+        this._structuresCache.push(s);
+      }
+      if (s.faction === 'HOSTILE') {
+        this._hostilesCache.push(s);
+      }
+    }
+    if (!this._hqCache) {
+      for (let i = 0; i < len; i++) {
+        const s = list[i];
+        if (s && s.role === 'HQ' && s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED') {
+          this._hqCache = s;
+          break;
+        }
+      }
+    }
+    this._entityCacheLen = len;
+    this._entityCacheDirty = false;
+  }
+
+  private ensureEntityIndexes(): void {
+    if (this._entityCacheDirty || (Array.isArray(this.ships) && this.ships.length !== this._entityCacheLen)) {
+      this.rebuildEntityIndexes();
+    }
+  }
+
+  public getShipById(id: string | null | undefined): ShipEntity | undefined {
+    if (!id) return undefined;
+    this.ensureEntityIndexes();
+    return this.shipById.get(id);
+  }
 
   public playerFaction: FactionId = 'NOVAN';
   public homeworldType: HomeworldTypeId = 'TERRAN';
@@ -326,7 +384,8 @@ export class SimulationEngine {
   public hqEconomicYieldMult: number = 1.0;
   public activeBlips: SensorBlip[] = [];
   public get hostileEntities(): ShipEntity[] {
-    return (this.ships || []).filter((s) => s && s.faction === 'HOSTILE');
+    this.ensureEntityIndexes();
+    return this._hostilesCache;
   }
   public passiveOrganicRate: number = 0.0;
   public passiveMetallicRate: number = 0.0;
@@ -534,7 +593,6 @@ export class SimulationEngine {
     if (nodes.has('exp-t6-infra')) colonyCap += 0.20;
     if (nodes.has('exp-t7')) colonyCap += 0.30;
     if (nodes.has('exp-t8-domes')) colonyCap += 0.25;
-    if (this.playerFaction === 'LIAAL') colonyCap *= 1.30;
     this.colonyCapacityMult = colonyCap;
 
     let colonyTax = 1.0;
@@ -545,24 +603,14 @@ export class SimulationEngine {
 
     this.scoutSpeedMult = nodes.has('exp-t1-scout') ? 1.15 : 1.0;
 
-    // Faction-Specific Baseline Doctrine Multipliers
-    if (this.playerFaction === 'KOVAK') {
-      this.hullHpMult *= 0.40;          // 40% durability / universal positive stats
-      this.shieldCapMult *= 0.40;       // 40% shield capacity
-      this.shieldRegenMult *= 0.40;     // Slower shield recharge and instability
-      this.pdRangeMult *= 0.90;         // 10% reduction in PD ranges
-      this.shipyardSpeedMult *= 2.0;    // Volume over quality: 50% build time (2x speed)
-    } else if (this.playerFaction === 'LIAAL') {
-      this.hullHpMult *= 0.30;       // 30% durability
-      this.shieldCapMult *= 0.30;     // 30% shielding
-      this.freighterCargoMult *= 2.0; // 2x cargo capacity
-      this.popGrowthMult *= 1.5;      // 50% faster population growth / terraforming
-    } else if (this.playerFaction === 'GARN') {
-      this.hullHpMult *= 1.65;
-      this.shieldCapMult *= 1.35;
-    } else if (this.playerFaction === 'YESTIRI') {
-      this.shieldCapMult *= 1.40;
-      this.hullHpMult *= 1.15;
+    // Faction-Specific Economy/Civic Multipliers ONLY (Zero Global Combat Bleed onto Pirates/Rivals!)
+    const doctrine = getFactionDoctrine(this.playerFaction).modifiers;
+    this.refinerySpeedMult *= doctrine.refinerySpeedMult;
+    this.freighterCargoMult *= doctrine.cargoCapMult;
+    this.colonyCapacityMult *= doctrine.colonyCapMult;
+    this.popGrowthMult *= doctrine.popGrowthMult;
+    if (this.playerFaction === 'LIAAL') {
+      this.hqStorageMult *= 2.5;
     }
 
     // --- Modular HQ Internal Upgrade Systems ---
@@ -628,8 +676,9 @@ export class SimulationEngine {
       this._combatState = {
         playerShips: this._playerShipsScratch,
         ships: this.ships,
+        shipById: this._liveShipMap,
         missiles: this.missiles,
-        ordnanceBridge: this.ordnanceBridge,
+        completedTechNodes: this.researchManager.completedNodes,
         combatModifiers: {
           missileReloadMultiplier: 1.0,
           laserRangeMultiplier: 1.0,
@@ -645,8 +694,9 @@ export class SimulationEngine {
     } else {
       this._combatState.playerShips = this._playerShipsScratch;
       this._combatState.ships = this.ships;
+      this._combatState.shipById = this._liveShipMap;
       this._combatState.missiles = this.missiles;
-      this._combatState.ordnanceBridge = this.ordnanceBridge;
+      this._combatState.completedTechNodes = this.researchManager.completedNodes;
     }
 
     this._combatState.combatModifiers.missileReloadMultiplier = this.missileReloadMult;
@@ -760,10 +810,8 @@ export class SimulationEngine {
   }
 
   public get structures(): ShipEntity[] {
-    if (!Array.isArray(this.ships)) return [];
-    return this.ships.filter(
-      (s) => s && (s.role === 'HQ' || s.role === 'SY_LIGHT' || s.role === 'SY_MEDIUM' || s.role === 'SY_HEAVY' || s.isStationary || s.isStructure || s.isUnderConstruction)
-    );
+    this.ensureEntityIndexes();
+    return this._structuresCache;
   }
 
   public get hqStockpiles(): { metallic: number; organic: number; maxMetallic?: number; maxOrganic?: number } {
@@ -826,18 +874,21 @@ export class SimulationEngine {
   }
 
   public onStructureCompleted(structure: ShipEntity): void {
+    this.invalidateEntityIndexes();
     this.updateResearchStationsCount();
     // Remove completed scaffold record from construction backlog / manager
     constructionManager.scaffolds = constructionManager.scaffolds.filter((s) => s.id !== structure.id);
   }
 
   public cancelScaffold(scaffoldId: string): boolean {
-    return constructionManager.cancelScaffold(scaffoldId, this);
+    const ok = constructionManager.cancelScaffold(scaffoldId, this);
+    this.invalidateEntityIndexes();
+    return ok;
   }
 
   public dismantleStructure(structureId: string): boolean {
     // If target is an in-progress scaffold, cancel with 100% refund
-    const targetShip = this.ships.find((s) => s.id === structureId);
+    const targetShip = this.getShipById(structureId);
     const hasScaffold = constructionManager.scaffolds.some((s) => s.id === structureId);
     if (targetShip?.isUnderConstruction || hasScaffold) {
       return this.cancelScaffold(structureId);
@@ -847,6 +898,7 @@ export class SimulationEngine {
     if (idx !== -1) {
       const s = this.ships[idx];
       this.ships.splice(idx, 1);
+      this.invalidateEntityIndexes();
       this.addLog('LOGISTICS', `Structure [${s.name}] decommissioned and dismantled.`, 'info');
       this.updateResearchStationsCount();
       return true;
@@ -952,7 +1004,7 @@ export class SimulationEngine {
     return s;
   }
 
-  constructor(initialShips: ShipEntity[], jumpGate: JumpGateEntity, initialConfig?: Partial<SimulationConfig>) {
+  constructor(initialShips: ShipEntity[], jumpGate?: JumpGateEntity, initialConfig?: Partial<SimulationConfig>) {
     this.ships = Array.isArray(initialShips) ? JSON.parse(JSON.stringify(initialShips)) : [];
     this.jumpGate = jumpGate
       ? JSON.parse(JSON.stringify(jumpGate))
@@ -960,10 +1012,6 @@ export class SimulationEngine {
     this.selectedShipId = this.ships[0]?.id || null;
     this.missiles = [];
     this.counterMissiles = [];
-    if (this.ordnanceSOA) {
-      this.ordnanceSOA.missiles.activeCount = 0;
-      this.ordnanceSOA.cms.activeCount = 0;
-    }
     this.detonations = [];
     this.combatLogs = [];
 
@@ -1079,21 +1127,62 @@ export class SimulationEngine {
     setGlobalGalaxyData(this.systems, galaxyRes.allPlanets, galaxyRes.allAsteroids);
     globalState.ships = this.ships;
 
-    // Apply designated homeworld biome to primary habitable planet
+    // Apply designated homeworld biome to primary habitable planet (Yestiri starts uncolonized with NO_HOMEWORLD)
     const primaryPlanet = this.solarSystem.primaryHabitablePlanet;
+    const isYestiriNomad = this.playerFaction === 'YESTIRI' || (this.homeworldType as string) === 'NO_HOMEWORLD';
     if (primaryPlanet) {
       applyHomeworldTypeToPlanet(primaryPlanet, this.homeworldType);
+      if (isYestiriNomad) {
+        primaryPlanet.colonized = false;
+        primaryPlanet.hasHQ = false;
+        primaryPlanet.isHomeworld = false;
+        primaryPlanet.population = 0;
+      }
     }
 
     // Configure and position HQ entity independently
     const hq = this.ships.find((s) => s.role === 'HQ');
+    let yestiriStartingCluster: { id: string; name?: string; center: Vec2D; radius: number; wellRadius?: number } | null = null;
+
     if (hq && primaryPlanet) {
       applyHQDefinitionToShip(hq, this.hqType, this.playerFaction, primaryPlanet);
 
       const isRing = hq.isRingStructure || hq.hqType === 'GARN_RING_CITADEL' || hq.isGarnRing;
       const isMobile = hq.isMobile || hq.hqType === 'YESTIRI_CITY_SHIP' || hq.isCityShip;
 
-      if (isRing) {
+      if (isYestiriNomad && isMobile) {
+        // Yestiri Nomadic Doctrine: City-Ship HQ starts unmoored right beside an asteroid belt cluster at T=0
+        // for fast early ore turnaround (sublight mobility only: canFtlJump = false).
+        const clusters = this.solarSystem.clusters || [];
+        if (clusters.length > 0) {
+          let bestCluster = clusters[0];
+          let bestDist = Infinity;
+          for (const cl of clusters) {
+            const d = Math.hypot(cl.center.x - primaryPlanet.pos.x, cl.center.y - primaryPlanet.pos.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestCluster = cl;
+            }
+          }
+          yestiriStartingCluster = bestCluster;
+          const dirToStarX = -bestCluster.center.x;
+          const dirToStarY = -bestCluster.center.y;
+          const dirLen = Math.hypot(dirToStarX, dirToStarY) || 1;
+          const parkDist = (bestCluster.radius || 1600) + 260;
+          hq.pos.x = bestCluster.center.x + (dirToStarX / dirLen) * parkDist;
+          hq.pos.y = bestCluster.center.y + (dirToStarY / dirLen) * parkDist;
+        } else {
+          hq.pos.x = primaryPlanet.pos.x + primaryPlanet.radius + 900;
+          hq.pos.y = primaryPlanet.pos.y;
+        }
+        hq.velocity = { x: 0, y: 0 };
+        hq.inGravityWell = false;
+        hq.gravityWellBody = undefined;
+        hq.capturedReferenceFrame = undefined;
+        hq.isMoored = false;
+        hq.isStationary = false;
+        hq.canFtlJump = false;
+      } else if (isRing) {
         // Garn Ring Citadel: Encircles the homeworld planet as an annular orbital megastructure
         hq.pos.x = primaryPlanet.pos.x;
         hq.pos.y = primaryPlanet.pos.y;
@@ -1104,7 +1193,6 @@ export class SimulationEngine {
         hq.radius = ringOuterR;
         hq.renderedLength = ringOuterR * 2.0;
         hq.dockingRadius = ringOuterR + 40.0;
-        // Ore transfer space sits as a FUNCTION of the size of the HQ: 250km outside outer visual edge of actual ring
         hq.oreDropOffRange = ringOuterR + 250.0;
         hq.selectionRadius = ringOuterR + 30.0;
         hq.pdplaRange = 600.0;
@@ -1144,6 +1232,18 @@ export class SimulationEngine {
     const isRing = hq?.isRingStructure || hq?.hqType === 'GARN_RING_CITADEL' || hq?.isGarnRing;
     const friendlyUnits = this.ships.filter((s) => s.faction === 'FRIENDLY' && s.role !== 'HQ');
     friendlyUnits.forEach((s, idx) => {
+      if (isYestiriNomad && s.role === 'SY_LIGHT' && yestiriStartingCluster) {
+        // Moor Yestiri's starting Light Shipyard inside the adjacent asteroid cluster's tight gravity well
+        const moorOffset = (yestiriStartingCluster.radius || 1600) * 0.55;
+        s.pos.x = yestiriStartingCluster.center.x + moorOffset;
+        s.pos.y = yestiriStartingCluster.center.y;
+        s.velocity = { x: 0, y: 0 };
+        s.inGravityWell = true;
+        s.gravityWellBody = yestiriStartingCluster.name || 'Asteroid Belt';
+        s.isMoored = true;
+        s.isStationary = true;
+        return;
+      }
       const formAngle = Math.PI * 0.75 + (idx - 0.5) * 0.45;
       const baseDist = isRing ? (primaryPlanet.radius * 1.75 + 180) : ((hq?.radius || 90) * 1.8 + 120);
       const formDist = baseDist + (idx % 2) * 80;
@@ -1234,7 +1334,8 @@ export class SimulationEngine {
       `🏴‍☠️ Hostile Factions & Garrisons spawned: ${sanitizedHostiles.length} enemy warships active across ${this.systems.length} star systems!`,
       'warn'
     );
-    updateSensorVisibility(this);
+    this.rebuildEntityIndexes();
+    updateSensorsAndFogOfWar(this, this.tickCount);
   }
 
   /**
@@ -1378,13 +1479,14 @@ export class SimulationEngine {
   }
 
   public isTargetInFriendlyVisualRange(pos: Vec2D): boolean {
-    const radarRange = BASE_TACTICAL_RANGES.radarRangeKm * (this.sensorRangeMult ?? this.combatModifiers?.sensorRangeMult ?? 1.0);
-    const radarRangeSq = radarRange * radarRange;
+    const mult = this.sensorRangeMult ?? this.combatModifiers?.sensorRangeMult ?? 1.0;
+    const defaultRadar = BASE_TACTICAL_RANGES.radarRangeKm * mult;
     for (const s of this.ships) {
       if (s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED') {
+        const unitRadar = s.sensorRange ? s.sensorRange * mult : defaultRadar;
         const dx = s.pos.x - pos.x;
         const dy = s.pos.y - pos.y;
-        if (dx * dx + dy * dy <= radarRangeSq) {
+        if (dx * dx + dy * dy <= unitRadar * unitRadar) {
           return true;
         }
       }
@@ -1407,7 +1509,13 @@ export class SimulationEngine {
     isPlayerOwned?: boolean,
     sourceFaction?: string
   ) {
-    const timeStr = new Date().toTimeString().split(' ')[0];
+    const totalSec = Math.floor((this.tickCount || 0) / 30);
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const mm = mins < 10 ? `0${mins}` : `${mins}`;
+    const ss = secs < 10 ? `0${secs}` : `${secs}`;
+    const timeStr = hrs > 0 ? `${hrs < 10 ? `0${hrs}` : hrs}:${mm}:${ss}` : `${mm}:${ss}`;
 
     // Determine whether this log is produced by or directly targets a player-owned unit
     let effectivePlayerOwned = isPlayerOwned;
@@ -1426,7 +1534,6 @@ export class SimulationEngine {
           lowerText.includes('hostile frigate') ||
           lowerText.includes('hostile destroyer')
         ) {
-          // If a player unit or HQ was targeted/damaged by hostile fire, player still receives the notification
           if (
             lowerText.includes('vanguard') ||
             lowerText.includes('citadel') ||
@@ -1459,11 +1566,11 @@ export class SimulationEngine {
   }
 
   public getSelectedShip(): ShipEntity | undefined {
-    return this.ships.find((s) => s.id === this.selectedShipId);
+    return this.getShipById(this.selectedShipId);
   }
 
   public setSplineOrder(shipId: string, targetPos: Vec2D, targetSpeed?: number) {
-    const ship = this.ships.find((s) => s.id === shipId);
+    const ship = this.getShipById(shipId);
     if (!ship || ship.hullState === 'DESTROYED') return;
 
     if (ship.isStationary) {
@@ -1482,8 +1589,15 @@ export class SimulationEngine {
   }
 
   public getSelectedShips(): ShipEntity[] {
-    const idSet = new Set(this.selectedShipIds);
-    return this.ships.filter((s) => idSet.has(s.id) && s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED');
+    if (!this.selectedShipIds || this.selectedShipIds.length === 0) return [];
+    const out: ShipEntity[] = [];
+    for (let i = 0; i < this.selectedShipIds.length; i++) {
+      const s = this.getShipById(this.selectedShipIds[i]);
+      if (s && s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED') {
+        out.push(s);
+      }
+    }
+    return out;
   }
 
   public getDesignatedFlagship(): ShipEntity | null {
@@ -1801,24 +1915,47 @@ export class SimulationEngine {
   }
 
   /**
-   * Finds the host planetary body whose gravity well contains the given coordinates.
+   * Finds the host planetary body whose gravity well contains the given coordinates across all star systems.
    * Orbital structures can only be designated within this boundary.
    */
   public findHostPlanetForPosition(pos: Vec2D): RockyPlanet | GasGiant | null {
-    if (!this.solarSystem) return null;
-    for (const planet of this.solarSystem.rockyPlanets) {
-      const d = Math.hypot(pos.x - planet.pos.x, pos.y - planet.pos.y);
-      const rWell = planet.wellRadius || getPlanetaryGravityWellRadius(planet);
-      if (d <= rWell) {
-        return planet;
+    const checkSolarSystem = (sys: SolarSystem): RockyPlanet | GasGiant | null => {
+      for (let i = 0; i < sys.rockyPlanets.length; i++) {
+        const planet = sys.rockyPlanets[i];
+        const dx = pos.x - planet.pos.x;
+        const dy = pos.y - planet.pos.y;
+        const rWell = planet.wellRadius || getPlanetaryGravityWellRadius(planet);
+        if (dx * dx + dy * dy <= rWell * rWell) {
+          return planet;
+        }
       }
-    }
-    for (const giant of this.solarSystem.gasGiants) {
-      const d = Math.hypot(pos.x - giant.pos.x, pos.y - giant.pos.y);
-      const rWell = giant.wellRadius || getPlanetaryGravityWellRadius(giant);
-      if (d <= rWell) {
-        return giant;
+      for (let i = 0; i < sys.gasGiants.length; i++) {
+        const giant = sys.gasGiants[i];
+        const dx = pos.x - giant.pos.x;
+        const dy = pos.y - giant.pos.y;
+        const rWell = giant.wellRadius || getPlanetaryGravityWellRadius(giant);
+        if (dx * dx + dy * dy <= rWell * rWell) {
+          return giant;
+        }
       }
+      return null;
+    };
+
+    if (this.systems && this.systems.length > 0) {
+      for (let sIdx = 0; sIdx < this.systems.length; sIdx++) {
+        const sysDesc = this.systems[sIdx];
+        if (!sysDesc.solarSystem) continue;
+        const cx = sysDesc.center?.x ?? 0;
+        const cy = sysDesc.center?.y ?? 0;
+        const arenaR = (sysDesc.arenaRadius || 160000) * 1.25;
+        const sdx = pos.x - cx;
+        const sdy = pos.y - cy;
+        if (sdx * sdx + sdy * sdy > arenaR * arenaR) continue;
+        const hit = checkSolarSystem(sysDesc.solarSystem);
+        if (hit) return hit;
+      }
+    } else if (this.solarSystem) {
+      return checkSolarSystem(this.solarSystem);
     }
     return null;
   }
@@ -2411,11 +2548,6 @@ export class SimulationEngine {
     }
   }
 
-  public toggleJumpGate() {
-    this.jumpGate.shuttingDown = !this.jumpGate.shuttingDown;
-    this.addLog('UNREP', `Jump Gate: 300s Shutdown Sequence ${this.jumpGate.shuttingDown ? 'COMMENCED' : 'ABORTED / ACTIVE'}`, this.jumpGate.shuttingDown ? 'warn' : 'info');
-  }
-
   private _tickListeners: Set<(tickCount: number) => void> = new Set();
 
   public subscribeTick(listener: (tickCount: number) => void): () => void {
@@ -2443,23 +2575,6 @@ export class SimulationEngine {
       this.purgeDestroyedEntities();
     }
 
-    // Vanguard Automated Combat Test Respawn Countdown
-    if (this.vanguardRespawnTimer > 0) {
-      this.vanguardRespawnTimer -= dt;
-      if (this.vanguardRespawnTimer <= 0) {
-        this.vanguardRespawnTimer = 0;
-        this.respawnVanguard();
-      }
-    }
-
-    // Jump Gate Countdown
-    if (this.jumpGate.shuttingDown) {
-      this.jumpGate.shutdownTimer += dt;
-      if (this.jumpGate.shutdownTimer >= this.jumpGate.maxShutdownTime) {
-        this.jumpGate.shutdownTimer = this.jumpGate.maxShutdownTime;
-      }
-    }
-
     // Space Detonations update (fading expanding shockwaves) - in-place compaction
     let detWrite = 0;
     for (let dIdx = 0; dIdx < this.detonations.length; dIdx++) {
@@ -2472,7 +2587,6 @@ export class SimulationEngine {
     this.detonations.length = detWrite;
 
     // Single-pass Threat Bucketing: O(M) with zero-allocation array recycling
-    // Note: Spoofed missiles or fuel-exhausted (unhoming/burnt-out) missiles are no longer active homing threats
     for (const bucket of this._threatBuckets.values()) {
       bucket.length = 0;
     }
@@ -2508,8 +2622,8 @@ export class SimulationEngine {
     // Dynamic Fog of War & Two-Tier Sensor Sweeps (Active Radar 8400km, Passive Horizon 25200km)
     updateSensorsAndFogOfWar(this, this.tickCount);
 
-    // Gravity Well Zone Detection (6.0x radius for rocky planets, gas giants, moons, and asteroid clusters)
-    if (this.solarSystem) {
+    // Multi-System Gravity Well Zone Detection (rocky planets, gas giants, moons, and asteroid clusters)
+    if (this.solarSystem || (this.systems && this.systems.length > 0)) {
       let wellIdx = 0;
       const wells = this._celestialWellsCache;
       const setWell = (
@@ -2534,66 +2648,65 @@ export class SimulationEngine {
         wellIdx++;
       };
 
-      // 1. Rocky planets and their moons
-      for (const planet of this.solarSystem.rockyPlanets) {
-        setWell(
-          planet.id,
-          planet.name,
-          planet.pos,
-          planet.radius,
-          planet.wellRadius || getPlanetaryGravityWellRadius(planet),
-          'PLANET'
-        );
-        if (planet.moons) {
-          for (const moon of planet.moons) {
-            setWell(
-              moon.id,
-              moon.name,
-              moon.pos,
-              moon.radius,
-              getLunarGravityWellRadius(moon),
-              'MOON'
-            );
-          }
-        }
-      }
-
-      // 2. Gas giants and their moons
-      for (const giant of this.solarSystem.gasGiants) {
-        setWell(
-          giant.id,
-          giant.name,
-          giant.pos,
-          giant.radius,
-          giant.wellRadius || getPlanetaryGravityWellRadius(giant),
-          'GAS_GIANT'
-        );
-        if (giant.moons) {
-          for (const moon of giant.moons) {
-            setWell(
-              moon.id,
-              moon.name,
-              moon.pos,
-              moon.radius,
-              getLunarGravityWellRadius(moon),
-              'MOON'
-            );
-          }
-        }
-      }
-
-      // 3. Asteroid cluster formations
-      if (this.solarSystem.clusters) {
-        for (const cluster of this.solarSystem.clusters) {
+      const collectSolarWells = (sys: SolarSystem) => {
+        for (let pIdx = 0; pIdx < sys.rockyPlanets.length; pIdx++) {
+          const planet = sys.rockyPlanets[pIdx];
           setWell(
-            cluster.id,
-            cluster.name,
-            cluster.center,
-            cluster.radius,
-            cluster.wellRadius || getClusterGravityWellRadius(cluster),
-            'ASTEROID_CLUSTER'
+            planet.id,
+            planet.name,
+            planet.pos,
+            planet.radius,
+            planet.wellRadius || getPlanetaryGravityWellRadius(planet),
+            'PLANET'
           );
+          if (planet.moons) {
+            for (let mIdx = 0; mIdx < planet.moons.length; mIdx++) {
+              const moon = planet.moons[mIdx];
+              setWell(moon.id, moon.name, moon.pos, moon.radius, getLunarGravityWellRadius(moon), 'MOON');
+            }
+          }
         }
+        for (let gIdx = 0; gIdx < sys.gasGiants.length; gIdx++) {
+          const giant = sys.gasGiants[gIdx];
+          setWell(
+            giant.id,
+            giant.name,
+            giant.pos,
+            giant.radius,
+            giant.wellRadius || getPlanetaryGravityWellRadius(giant),
+            'GAS_GIANT'
+          );
+          if (giant.moons) {
+            for (let mIdx = 0; mIdx < giant.moons.length; mIdx++) {
+              const moon = giant.moons[mIdx];
+              setWell(moon.id, moon.name, moon.pos, moon.radius, getLunarGravityWellRadius(moon), 'MOON');
+            }
+          }
+        }
+        if (sys.clusters) {
+          for (let cIdx = 0; cIdx < sys.clusters.length; cIdx++) {
+            const cluster = sys.clusters[cIdx];
+            setWell(
+              cluster.id,
+              cluster.name,
+              cluster.center,
+              cluster.radius,
+              cluster.wellRadius || getClusterGravityWellRadius(cluster),
+              'ASTEROID_CLUSTER'
+            );
+          }
+        }
+      };
+
+      if (this.systems && this.systems.length > 0) {
+        for (let sIdx = 0; sIdx < this.systems.length; sIdx++) {
+          const sysDesc = this.systems[sIdx];
+          if (sysDesc.solarSystem) {
+            collectSolarWells(sysDesc.solarSystem);
+          }
+        }
+      } else if (this.solarSystem) {
+        collectSolarWells(this.solarSystem);
       }
       wells.length = wellIdx;
 
@@ -2723,29 +2836,26 @@ export class SimulationEngine {
     this.updateSalvageBarges(dt);
     this.updateMissileBatteries(dt);
 
+    // Rebuild O(1) entity indexes once before combat, point-defense, and ordnance ticks
+    this.rebuildEntityIndexes();
+    const liveShipMap = this._liveShipMap;
+
     // 30Hz Offensive Target Acquisition and Salvo Execution Pipeline across all player vessels
     const combatState = this.getCombatState();
-    updateCombatTick(combatState, dt);
+    updateCombatTick(combatState, dt, this.tickCount);
 
-    // Hostile combat ships pass
+    // Hostile combat ships pass (staggered 3-slice target acquisition via shipIndex + tickCount)
     for (let i = 0; i < this.ships.length; i++) {
       const s = this.ships[i];
       if (s.faction === 'HOSTILE' && s.hullState === 'OPERATIONAL' && s.role !== 'MINER' && s.role !== 'BUILDER') {
-        updateShipCombatTick(s, combatState, dt);
+        updateShipCombatTick(s, combatState, dt, i, this.tickCount);
       }
     }
 
-    // Pre-index alive ships and missiles for instant O(1) lookups across all defense, combat, and fleet loops
-    const liveShipMap = new Map<string, ShipEntity>();
-    for (let i = 0; i < this.ships.length; i++) {
-      const s = this.ships[i];
-      if (s.hullState !== 'DESTROYED') {
-        liveShipMap.set(s.id, s);
-      }
-    }
-
-    const liveMissileMap = new Map<string, MissileEntity>();
-    const activeHostileMissiles: MissileEntity[] = [];
+    const liveMissileMap = this._liveMissileMap;
+    liveMissileMap.clear();
+    const activeHostileMissiles = this._activeHostileMissiles;
+    activeHostileMissiles.length = 0;
     for (let i = 0; i < this.missiles.length; i++) {
       const m = this.missiles[i];
       if (m.alive) {
@@ -2849,11 +2959,40 @@ export class SimulationEngine {
       } else {
         ship.shieldHeat = Math.max(ship.shieldHeat - this.config.shieldCoolRate * dt, 0);
 
-        // Auto Repair: 1% maxShield/sec in combat, 5% maxShield/sec when no missiles are actively fired at it
+        // Auto Repair: 1% maxShield/sec in combat, 5% maxShield/sec out of combat, scaled per-ship by faction shieldRegenMult
         const inCombat = (threatBuckets.get(ship.id)?.length || 0) > 0;
-        const shieldRepairRate = inCombat ? 0.01 : 0.05;
+        const shipRegenFaction = ship.proxyFaction || ship.factionId;
+        const facShieldRegenMult =
+          shipRegenFaction && shipRegenFaction !== 'PIRATE'
+            ? (getFactionDoctrine(shipRegenFaction as FactionId).modifiers.shieldRegenMult ?? 1.0)
+            : 1.0;
+        const researchShieldRegenMult = ship.faction === 'FRIENDLY' ? (this.shieldRegenMult || 1.0) : 1.0;
+        const shieldRepairRate = (inCombat ? 0.01 : 0.05) * facShieldRegenMult * researchShieldRegenMult;
         if (ship.shieldHp < ship.shieldHpMax) {
           ship.shieldHp = Math.min(ship.shieldHpMax, ship.shieldHp + ship.shieldHpMax * shieldRepairRate * dt);
+        }
+      }
+
+      // Aldonah Star Fort HQ Repair Aura (25 Hull HP/s to allied ships inside docking/drop-off perimeter)
+      if (ship.faction === 'FRIENDLY' && ship.role !== 'HQ') {
+        const playerHq = this.getHQ();
+        if (
+          playerHq &&
+          (playerHq.hqType === 'ALDONAH_FORGE_CITADEL' || playerHq.factionId === 'ALDONAH') &&
+          (!playerHq.systemId || !ship.systemId || playerHq.systemId === ship.systemId)
+        ) {
+          const auraR = Math.max(playerHq.oreDropOffRange || 1400, (playerHq.dockingRadius || 250) + 600);
+          const dxHq = ship.pos.x - playerHq.pos.x;
+          const dyHq = ship.pos.y - playerHq.pos.y;
+          if (dxHq * dxHq + dyHq * dyHq <= auraR * auraR) {
+            const maxRepHull = ship.maxRepairableHull ?? ship.hullMax;
+            if (ship.hullHp < maxRepHull) {
+              ship.hullHp = Math.min(maxRepHull, ship.hullHp + 25.0 * dt);
+              if (ship.hullHp > 0.25 * ship.hullMax && ship.hullState !== 'OPERATIONAL') {
+                ship.hullState = 'OPERATIONAL';
+              }
+            }
+          }
         }
       }
 
@@ -2909,8 +3048,15 @@ export class SimulationEngine {
         const myThreats = threatBuckets.get(ship.id) || [];
         const isRingCitadel = Boolean(ship.isRingStructure || ship.isGarnRing || ship.hqType === 'GARN_RING_CITADEL');
         const ringOuterMargin = isRingCitadel ? (ship.ringOuterRadius || ship.radius || 1100) : 0;
-        const effectiveCMRange = (ship.counterMissileRange ?? BASE_TACTICAL_RANGES.counterMissileRangeKm) * (this.combatModifiers.cmRangeMult ?? 1.0);
-        const effectivePDRange = (ship.pdplaRange ?? BASE_TACTICAL_RANGES.pointDefenseRangeKm) * (this.combatModifiers.pdRangeMult ?? 1.0);
+        const shipPdFaction = ship.proxyFaction || ship.factionId;
+        const shipPdMods =
+          shipPdFaction && shipPdFaction !== 'PIRATE'
+            ? getFactionDoctrine(shipPdFaction as FactionId).modifiers
+            : null;
+        const researchCmMult = ship.faction === 'FRIENDLY' ? (this.combatModifiers.cmRangeMult ?? 1.0) : 1.0;
+        const researchPdMult = ship.faction === 'FRIENDLY' ? (this.combatModifiers.pdRangeMult ?? 1.0) : 1.0;
+        const effectiveCMRange = (ship.counterMissileRange ?? BASE_TACTICAL_RANGES.counterMissileRangeKm) * researchCmMult;
+        const effectivePDRange = (ship.pdplaRange ?? BASE_TACTICAL_RANGES.pointDefenseRangeKm) * (shipPdMods?.pdRangeMult ?? 1.0) * researchPdMult;
         const pdplaRangeSq = effectivePDRange * effectivePDRange;
         const cmMaxRange = effectiveCMRange;
         const cmMaxSq = cmMaxRange * cmMaxRange;
@@ -2974,7 +3120,8 @@ export class SimulationEngine {
           ];
 
           const baseAngle = Math.atan2(chosenCmThreat.pos.y - ship.pos.y, chosenCmThreat.pos.x - ship.pos.x);
-          const accuracy = this.config.counterMissileAccuracy ?? 0.80;
+          const baseCmAcc = this.config.counterMissileAccuracy ?? 0.80;
+          const accuracy = Math.min(0.98, Math.max(0.15, baseCmAcc + (shipPdMods?.pdAccuracyBonus ?? 0)));
 
           for (let i = 0; i < salvoCount; i++) {
             const off = offsets[i % offsets.length];
@@ -3073,7 +3220,8 @@ export class SimulationEngine {
               );
             }
 
-            const accuracy = this.config.pdplaAccuracy ?? 0.90;
+            const basePdAcc = this.config.pdplaAccuracy ?? 0.90;
+            const accuracy = Math.min(0.99, Math.max(0.20, basePdAcc + (shipPdMods?.pdAccuracyBonus ?? 0)));
             const willHit = Math.random() < accuracy;
             const defendedName = defendedShip ? defendedShip.name : 'Friendly Fleet';
             const isScreeningEscort = defendedShip && defendedShip.id !== ship.id;
@@ -3154,8 +3302,12 @@ export class SimulationEngine {
               // 1. Fleet Collier: Restocks missiles to nearby ships at 20 missiles/sec
               if (ship.role === 'COLLIER') {
                 if (recipient.missiles < recipient.missilesMax && ship.missiles > 0) {
+                  const collierMult =
+                    ship.factionId && ship.factionId !== 'PIRATE'
+                      ? (getFactionDoctrine(ship.factionId as FactionId).modifiers.collierTransferMult ?? 1.0)
+                      : 1.0;
                   const mAmount = Math.min(
-                    dt * 20.0 * rateMultiplier,
+                    dt * 20.0 * collierMult * rateMultiplier,
                     recipient.missilesMax - recipient.missiles,
                     ship.missiles
                   );
@@ -3233,9 +3385,6 @@ export class SimulationEngine {
 
     // Apply basic avoidance scripts when ships move (avoid touching/colliding)
     this.applyShipCollisionAvoidance(dt);
-
-    // Salvage Barge Battlefield Cleanup & Scrap Recovery Logistics
-    this.updateScrapSalvageLogistics(dt);
 
     // Dynamic Sensor Visibility Pass is consolidated in updateSensorsAndFogOfWar at the beginning of the tick
 
@@ -3478,6 +3627,30 @@ export class SimulationEngine {
         continue;
       }
 
+      // Garn System Artillery Continuous Radar-Lock Guidance:
+      // Re-verify active allied radar/visual lock every single tick in flight; immediately self-destruct if radar lock is lost!
+      if (m.requiresContinuousRadarLock) {
+        const firingShip = m.sourceShipId ? liveShipMap.get(m.sourceShipId) : undefined;
+        const hasLock = firingShip
+          ? hasConfirmedAlliedRadarLock(firingShip, target, this.ships)
+          : m.faction === 'FRIENDLY'
+          ? (target.visibilityTier === 'RADAR' || target.visibilityTier === 'FULL') &&
+            target.visibilityState === 'RESOLVED'
+          : false;
+        if (!hasLock) {
+          m.alive = false;
+          this.triggerSelfDestruct(m.pos, '[RADAR LOCK LOST — SELF-DESTRUCT]');
+          this.addLog(
+            'ORDNANCE',
+            `📡 [${m.id}] Lost active radar lock on ${target.name} — system artillery warhead self-destructed mid-flight!`,
+            'warn',
+            m.faction === 'FRIENDLY',
+            m.sourceFactionId
+          );
+          continue;
+        }
+      }
+
       // FIRE_TO_DISABLE protocol: If target is crippled/disabled, in-flight rounds self-destruct immediately
       if (target.hullState === 'CRIPPLED') {
         const firingShip = liveShipMap.get(m.sourceShipId);
@@ -3597,14 +3770,33 @@ export class SimulationEngine {
       // 5. Hit Resolution & Ballistic Overflight (Terminal Misses)
       const hitRadius = target.radius ? Math.max(target.radius, 16.0) : 16.0;
       if (dSq <= hitRadius * hitRadius) {
-        // If a missile survives Point-Defense intercept but fails its terminal hit roll against hull/shield colliders:
-        let terminalHitChance = this.config.missileTerminalAccuracy ?? 0.88;
-        if (target.role === 'FRIGATE' || target.role === 'DESTROYER' || target.role === 'MINER') {
-          terminalHitChance -= 0.08; // High-agility escorts
-        } else if (target.role === 'BATTLESHIP' || target.role === 'DREADNOUGHT' || target.role === 'BASTION' || target.role === 'HQ') {
-          terminalHitChance += 0.06; // Massive capital ship signatures
+        let terminalHitChance: number;
+        if (m.isSystemArtillery) {
+          // Garn Distance-Decaying System Artillery Accuracy:
+          // 1 world unit = 100 lore km => 8,000,000 km = 80,000 world units.
+          // 95% accuracy up to 80,000 world units, decaying steeply down to a 5% floor at >= 320,000 world units.
+          const d = m.launchDistance ?? Math.hypot(target.pos.x - m.origin.x, target.pos.y - m.origin.y);
+          if (d <= 80000) {
+            terminalHitChance = 0.95;
+          } else if (d >= 320000) {
+            terminalHitChance = 0.05;
+          } else {
+            const t = (d - 80000) / 240000;
+            terminalHitChance = 0.05 + 0.90 * Math.pow(1 - t, 2.4);
+          }
+        } else {
+          terminalHitChance = m.terminalAccuracyOverride ?? this.config.missileTerminalAccuracy ?? 0.88;
+          if (target.role === 'FRIGATE' || target.role === 'DESTROYER' || target.role === 'MINER') {
+            terminalHitChance -= 0.08; // High-agility escorts
+          } else if (target.role === 'BATTLESHIP' || target.role === 'DREADNOUGHT' || target.role === 'BASTION' || target.role === 'HQ') {
+            terminalHitChance += 0.06; // Massive capital ship signatures
+          }
+          if (m.sourceFactionId && m.sourceFactionId !== 'PIRATE') {
+            const srcMods = getFactionDoctrine(m.sourceFactionId as FactionId).modifiers;
+            terminalHitChance += srcMods.missileAccuracyBonus ?? 0;
+          }
+          terminalHitChance = Math.min(0.96, Math.max(0.05, terminalHitChance));
         }
-        terminalHitChance = Math.min(0.96, Math.max(0.60, terminalHitChance));
 
         const hitRoll = Math.random();
         if (hitRoll < terminalHitChance) {
@@ -3667,41 +3859,12 @@ export class SimulationEngine {
     }
     this.missiles.length = mWrite;
 
-    // -------------------------------------------------------------
-    // STRUCT OF ARRAYS (SOA) ORDNANCE & KINEMATICS SIMULATION PASS
-    // Zero GC allocations, dense memory packing, sub-millisecond tick
-    // -------------------------------------------------------------
-    if (this.ordnanceSOA.cms.activeCount > 0) {
-      updateCounterMissilesSOA(
-        this.ordnanceSOA.cms,
-        this.ordnanceSOA.missiles,
-        dt,
-        (mIdx) => {
-          this.benchmark.totalInterceptions++;
-          this.addLog('INTERCEPT', `Counter-Missile hard-kill intercept of warhead #${mIdx}!`, 'success');
-        }
-      );
-    }
-
-    if (this.ordnanceSOA.missiles.activeCount > 0) {
-      updateMissilesSOA(
-        this.ordnanceSOA.missiles,
-        this.ships,
-        dt,
-        (missileIdx, targetShip, damage) => {
-          if (targetShip && this.applyHitToShip) {
-            this.applyHitToShip(targetShip, damage);
-          }
-        }
-      );
-    }
-
     // Fleet group operational maintenance: prune destroyed ships or empty fleets (periodic: every 30 ticks ~ 1s)
     if (this.tickCount % 30 === 0 && this.fleetGroups.size > 0) {
       for (const [fleetId, fleet] of this.fleetGroups.entries()) {
         let aliveCount = 0;
         for (let i = 0; i < fleet.shipIds.length; i++) {
-          const s = this.ships.find((ship) => ship.id === fleet.shipIds[i]);
+          const s = liveShipMap.get(fleet.shipIds[i]);
           if (s && s.hullState !== 'DESTROYED') {
             fleet.shipIds[aliveCount++] = fleet.shipIds[i];
           }
@@ -3710,7 +3873,11 @@ export class SimulationEngine {
         if (fleet.shipIds.length === 0) {
           this.fleetGroups.delete(fleetId);
         } else if (!fleet.shipIds.includes(fleet.flagshipId)) {
-          const remainingShips = this.ships.filter((s) => fleet.shipIds.includes(s.id));
+          const remainingShips: ShipEntity[] = [];
+          for (let i = 0; i < fleet.shipIds.length; i++) {
+            const s = liveShipMap.get(fleet.shipIds[i]);
+            if (s) remainingShips.push(s);
+          }
           const newFlagship = determineFlagship(remainingShips);
           if (newFlagship) {
             fleet.flagshipId = newFlagship.id;
@@ -3745,8 +3912,8 @@ export class SimulationEngine {
     // Benchmark updates
     const tEnd = performance.now();
     this.benchmark.tickMs = tEnd - t0;
-    this.benchmark.missilesCount = this.missiles.length + this.ordnanceSOA.missiles.activeCount;
-    this.benchmark.cmCount = this.counterMissiles.length + this.ordnanceSOA.cms.activeCount;
+    this.benchmark.missilesCount = this.missiles.length;
+    this.benchmark.cmCount = this.counterMissiles.length;
     this.benchmark.shipCount = this.ships.length;
   }
 
@@ -3829,17 +3996,10 @@ export class SimulationEngine {
       ship.shieldHp = (ship as any).shield !== undefined && !isNaN((ship as any).shield) ? (ship as any).shield : ship.shieldHpMax;
     }
 
-    // Headquarters Entity: Infinite health (invulnerable for now)
-    if (ship.role === 'HQ') {
-      this.benchmark.totalMissileHits++;
-      this.addLog('ORDNANCE', `${ship.name}: Citadel fortress armor deflected warhead impact (${damage} dmg). HQ Citadel integrity holds at 100%.`, 'info');
-      return;
-    }
-
     this.benchmark.totalMissileHits++;
 
-    // Spool disruption check (Novan has Disruption Immunity)
-    const isNovan = ship.factionId === 'NOVAN' || this.playerFaction === 'NOVAN' || (ship as any).isNovan;
+    // Spool disruption check (Novan hulls have Disruption Immunity — never bleed player faction onto non-Novan hulls!)
+    const isNovan = (ship.proxyFaction || ship.factionId) === 'NOVAN' || Boolean((ship as any).isNovan);
     if (!isNovan && ship.microJumpState === 'SPOOLING') {
       ship.microJumpState = 'IDLE';
       ship.microJumpSpoolRemaining = 0;
@@ -3854,7 +4014,8 @@ export class SimulationEngine {
         effectiveDamage *= 0.80; // Novan Hardening 20% flat mitigation
       }
       ship.shieldHp = Math.max(0, ship.shieldHp - effectiveDamage);
-      ship.shieldHeat += effectiveDamage * 0.28;
+      const heatScale = ship.role === 'HQ' ? 0.08 : 0.28; // Massive HQ shield capacitors resist premature overheat
+      ship.shieldHeat += effectiveDamage * heatScale;
       if (ship.currentShield !== undefined) {
         ship.currentShield = ship.shieldHp;
       }
@@ -3870,12 +4031,15 @@ export class SimulationEngine {
       return;
     }
 
-    // Layer 5: Hull Lifecycle (Crippled at 25%, Disabled at 12.5%, Permanent Frame Damage, Scrap on Destruction)
+    // Layer 5: Hull Lifecycle & Flat Armor Mitigation (Aldonah 30% armor, HQs 10-35% armor)
     if (!ship.firstDamageTime) {
       ship.firstDamageTime = this.simulationTime;
     }
 
-    ship.hullHp = Math.max(0, ship.hullHp - damage);
+    const armorMit = Math.min(0.75, Math.max(0, ship.armorMitigation ?? 0));
+    const mitigatedDamage = Math.max(1, damage * (1.0 - armorMit));
+
+    ship.hullHp = Math.max(0, ship.hullHp - mitigatedDamage);
     ship.hull = ship.hullHp;
     const crippleThreshold = 0.25 * ship.hullMax;
     const disabledThreshold = 0.125 * ship.hullMax;
@@ -3884,7 +4048,7 @@ export class SimulationEngine {
 
     this.addLog(
       'ORDNANCE',
-      `${ship.name}: CRITICAL - Direct hull impact (${damage} dmg)! Hull: ${Math.round(ship.hullHp)}/${ship.hullMax}`,
+      `${ship.name}: CRITICAL - Direct hull impact (${Math.round(mitigatedDamage)} dmg${armorMit > 0 ? `, ${Math.round(armorMit * 100)}% armor mitigated` : ''})! Hull: ${Math.round(ship.hullHp)}/${ship.hullMax}`,
       'crit'
     );
 
@@ -3967,12 +4131,53 @@ export class SimulationEngine {
         ship.cargoOre = 0;
       }
 
-      if (ship.id === 'vanguard-01') {
-        this.vanguardRespawnTimer = 1.0;
-        this.addLog('TACTICAL', '⚠️ Vanguard-01 destroyed! Automated combat test protocol: Deploying new Vanguard Cruiser at primary coordinates (-220, 80) in 1.0s...', 'warn');
+      //HQ Siege & Sovereign Elimination Checks (DEFEAT on player HQ loss; VICTORY when all rival faction HQs fall)
+      if (ship.role === 'HQ') {
+        if (ship.faction === 'FRIENDLY' && ship.defeatOnDestruction !== false && this.gameStatus === 'ACTIVE') {
+          this.gameStatus = 'DEFEAT';
+          globalState.gameStatus = 'DEFEAT';
+          this.addLog(
+            'DESTROY',
+            `☠️ SOVEREIGN COMMAND FALLEN: [${ship.name}] has been destroyed! Sector command lost — DEFEAT.`,
+            'crit',
+            true
+          );
+        } else if (ship.faction === 'HOSTILE' && this.gameStatus === 'ACTIVE') {
+          const remainingRivalHQs = this.ships.some(
+            (s) =>
+              s.id !== ship.id &&
+              s.role === 'HQ' &&
+              s.faction === 'HOSTILE' &&
+              s.hullState !== 'DESTROYED' &&
+              (s.hullHp ?? 0) > 0
+          );
+          if (!remainingRivalHQs) {
+            this.gameStatus = 'VICTORY';
+            globalState.gameStatus = 'VICTORY';
+            this.addLog(
+              'DESTROY',
+              `🏆 SECTOR SUPREMACY ACHIEVED: Final rival citadel [${ship.name}] shattered! All opposing sovereign commands eliminated — VICTORY!`,
+              'success',
+              true
+            );
+          } else {
+            this.addLog(
+              'DESTROY',
+              `🔥 RIVAL CITADEL DESTROYED: [${ship.name}] (${ship.factionId}) has been eliminated!`,
+              'success',
+              true
+            );
+          }
+        }
       }
 
+      this.invalidateEntityIndexes();
       this.purgeDestroyedEntities();
+      return;
+    }
+
+    // HQs fight to their last hull point rather than shutting down weapons at 12.5% HP
+    if (ship.role === 'HQ') {
       return;
     }
 
@@ -4368,24 +4573,22 @@ export class SimulationEngine {
     }
   }
 
-  public resetToScenario(scenario: { ships: ShipEntity[]; jumpGate: JumpGateEntity; defaultConfig?: Partial<SimulationConfig> }) {
+  public resetToScenario(scenario: { ships: ShipEntity[]; jumpGate?: JumpGateEntity; defaultConfig?: Partial<SimulationConfig> }) {
     this.ships = JSON.parse(JSON.stringify(scenario.ships));
-    this.jumpGate = JSON.parse(JSON.stringify(scenario.jumpGate));
+    if (scenario.jumpGate) {
+      this.jumpGate = JSON.parse(JSON.stringify(scenario.jumpGate));
+    }
     this.missiles = [];
     this.counterMissiles = [];
-    if (this.ordnanceSOA) {
-      this.ordnanceSOA.missiles.activeCount = 0;
-      this.ordnanceSOA.cms.activeCount = 0;
-    }
     this.detonations = [];
     this.combatLogs = [];
-    this.vanguardRespawnTimer = 0;
     this.researchManager.reset();
     this.selectedShipId = this.ships[0]?.id || null;
     this.selectedShipIds = [];
     this.fleetGroups.clear();
     this._threatBuckets.clear();
     this.asteroidSpatialStore.clear();
+    this.invalidateEntityIndexes();
     this.purgeDestroyedEntities();
     if (scenario.defaultConfig) {
       this.config = { ...this.config, ...scenario.defaultConfig };
@@ -4409,62 +4612,18 @@ export class SimulationEngine {
         this.initHostilePatrol(s);
       }
     }
+    this.rebuildEntityIndexes();
     this.addLog('ORDNANCE', `Simulation scenario loaded. Solar system celestial bodies & orbital networks synchronized.`, 'info');
-  }
-
-  public respawnVanguard() {
-    const defaultShips = createDefaultShips();
-    const defaultVanguard = defaultShips.find((s) => s.id === 'vanguard-01');
-    if (!defaultVanguard) return;
-
-    const hq = this.getHQ();
-    const spawnPos = hq ? { x: hq.pos.x + 180, y: hq.pos.y - 70 } : { x: -220, y: 80 };
-
-    let vanguard = this.ships.find((s) => s.id === 'vanguard-01');
-    if (vanguard) {
-      Object.assign(vanguard, {
-        pos: { ...spawnPos },
-        velocity: { x: 0, y: 0 },
-        heading: 0,
-        splineActive: false,
-        h2Fuel: defaultVanguard.h2FuelMax,
-        missiles: defaultVanguard.missilesMax,
-        counterMissiles: defaultVanguard.counterMissiles,
-        counterMissilesMax: defaultVanguard.counterMissiles,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        combatStance: 'AGGRESSIVE',
-        autoFire: true,
-        pdplaCooldown: 0.0,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaSalvoCount: 0,
-        pdplaOverheated: false,
-        pdplaOverheatTimer: 0.0,
-        pdplaOverheatDuration: 3.0,
-        shieldHp: defaultVanguard.shieldHpMax,
-        shieldHeat: 0.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullHp: defaultVanguard.hullMax,
-        maxRepairableHull: defaultVanguard.hullMax,
-        crippleBar: defaultVanguard.crippleBarMax,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-      });
-    } else {
-      vanguard = { ...defaultVanguard, pos: { ...spawnPos } };
-      this.ships.unshift(this.sanitizeShip(vanguard));
-    }
-
-    this.selectedShipId = 'vanguard-01';
-    this.addLog('TACTICAL', `🚀 [REINFORCEMENT]: Fresh Vanguard Cruiser deployed in geosynchronous HQ orbit (${Math.round(spawnPos.x)}, ${Math.round(spawnPos.y)}). Systems fully operational!`, 'success');
   }
 
   // --- FOUNDATIONAL INDUSTRIAL ECONOMY & PRODUCTION QUEUES ---
 
   public getHQ(): ShipEntity | undefined {
-    return this.ships.find((s) => s.role === 'HQ' && s.hullState !== 'DESTROYED');
+    this.ensureEntityIndexes();
+    if (this._hqCache && this._hqCache.hullState !== 'DESTROYED') {
+      return this._hqCache;
+    }
+    return undefined;
   }
 
   public setHomeworldType(type: HomeworldTypeId): void {
@@ -5008,8 +5167,10 @@ export class SimulationEngine {
 
   public updateProductionQueues(dt: number) {
     if (!Array.isArray(this.ships)) return;
+    const completedNodes = this.researchManager.completedNodes;
+
     for (const station of this.ships) {
-      if (!station || station.isUnderConstruction) continue;
+      if (!station || station.isUnderConstruction || station.hullState === 'DESTROYED') continue;
       const queue = station.productionQueue ?? [];
       const isShipyard =
         station.role === 'HQ' ||
@@ -5020,40 +5181,58 @@ export class SimulationEngine {
         continue;
       }
 
-      const activeItem = queue[0];
-      if (!activeItem) continue;
+      // Parallel slipways: Kovak HQ & SY_LIGHT get 2 slips; Aldonah SY_MEDIUM & SY_HEAVY get 2 slips at Civic Tier 8
+      const parallelSlots = getShipyardParallelSlots(station, completedNodes);
+      const activeCount = Math.min(parallelSlots, queue.length);
+      const completedIndices: number[] = [];
 
-      // Trait: Light Shipyard constructs at 3x build speed compared to HQ baseline slipways
-      const isLightYard = station.role === 'SY_LIGHT';
-      let speedMult = (isLightYard ? 3.0 : 1.0) * (this.shipyardSpeedMult || 1.0);
-      const isCapitalShip =
-        activeItem.unitRole === 'BATTLECRUISER' ||
-        activeItem.unitRole === 'BATTLESHIP' ||
-        activeItem.unitRole === 'DREADNOUGHT' ||
-        activeItem.unitRole === 'CARRIER' ||
-        activeItem.unitRole === 'SUPER_CARRIER' ||
-        activeItem.unitRole === 'CITY_SHIP';
-      if (isCapitalShip && this.capitalShipBuildTimeMult < 1.0) {
-        speedMult /= this.capitalShipBuildTimeMult;
+      for (let slotIdx = 0; slotIdx < activeCount; slotIdx++) {
+        const activeItem = queue[slotIdx];
+        if (!activeItem) continue;
+
+        let speedMult = this.shipyardSpeedMult || 1.0;
+        const isCapitalShip =
+          activeItem.unitRole === 'BATTLECRUISER' ||
+          activeItem.unitRole === 'BATTLESHIP' ||
+          activeItem.unitRole === 'DREADNOUGHT' ||
+          activeItem.unitRole === 'CARRIER' ||
+          activeItem.unitRole === 'SUPER_CARRIER' ||
+          activeItem.unitRole === 'CITY_SHIP';
+        if (isCapitalShip && this.capitalShipBuildTimeMult < 1.0) {
+          speedMult /= this.capitalShipBuildTimeMult;
+        }
+
+        activeItem.buildTimeRemaining -= dt * speedMult;
+        if (activeItem.buildTimeRemaining <= 0) {
+          completedIndices.push(slotIdx);
+        }
       }
-      activeItem.buildTimeRemaining -= dt * speedMult;
 
-      if (activeItem.buildTimeRemaining <= 0) {
-        // Build complete! Remove from queue and spawn unit
-        station.productionQueue.shift();
+      // Remove completed items from highest index to lowest so remaining slipway items preserve order
+      for (let k = completedIndices.length - 1; k >= 0; k--) {
+        const idx = completedIndices[k];
+        const [finished] = queue.splice(idx, 1);
+        if (!finished) continue;
         this.spawnConstructedUnit(
           station,
-          activeItem.unitRole,
-          activeItem.commissionerFaction,
-          activeItem.proxyFaction,
-          activeItem.shipClass
+          finished.unitRole,
+          finished.commissionerFaction,
+          finished.proxyFaction,
+          finished.shipClass
         );
-        const rallyMsg = station.rallyPoint
-          ? ` and rallying to coordinates [${Math.round(station.rallyPoint.x)}, ${Math.round(station.rallyPoint.y)}]`
+        const isProxyForLiaal =
+          finished.commissionerFaction === 'LIAAL' &&
+          finished.proxyFaction &&
+          finished.proxyFaction !== 'LIAAL';
+        const effectiveRally = isProxyForLiaal
+          ? this.getHQ()?.rallyPoint || station.rallyPoint
+          : station.rallyPoint;
+        const rallyMsg = effectiveRally
+          ? ` and rallying to coordinates [${Math.round(effectiveRally.x)}, ${Math.round(effectiveRally.y)}]`
           : '';
         this.addLog(
           'LOGISTICS',
-          `🚀 CONSTRUCTION COMPLETE: [${activeItem.name}] deployed from ${station.name}${rallyMsg}!`,
+          `🚀 CONSTRUCTION COMPLETE: [${finished.name}]${isProxyForLiaal ? ` (${finished.proxyFaction} Proxy Hull)` : ''} deployed from ${station.name}${rallyMsg}!`,
           'info'
         );
       }
@@ -5067,7 +5246,26 @@ export class SimulationEngine {
     proxyFaction?: FactionId,
     shipClass?: string
   ) {
-    const spawnId = `unit-${unitRole.toLowerCase()}-${Date.now().toString(36)}`;
+    const stationFactionId = station.factionId && station.factionId !== 'PIRATE' ? station.factionId : undefined;
+    const ownerFaction: FactionId = commissionerFaction || stationFactionId || this.playerFaction || 'NOVAN';
+    const architectureFaction: FactionId = proxyFaction || ownerFaction;
+    const isProxyForPlayer =
+      commissionerFaction === this.playerFaction || station.faction === 'FRIENDLY';
+
+    // Resolve canonical SHIP_CONFIGS key (honoring Garn unified CRUISER, Liaal L-WS/M-WS/H-WS, etc.)
+    const rawKey = String(shipClass || unitRole || 'FRIGATE').toUpperCase();
+    const resolvedKey =
+      architectureFaction === 'GARN' && (rawKey === 'CRUISER' || rawKey === 'CR' || rawKey === 'GARN_CRUISER')
+        ? 'GARN_CRUISER'
+        : SHIP_CONFIGS[rawKey]
+        ? rawKey
+        : SHIP_CONFIGS[unitRole]
+        ? unitRole
+        : 'FRIGATE';
+    const cfg = SHIP_CONFIGS[resolvedKey] || SHIP_CONFIGS.FRIGATE;
+    const canonicalRole = cfg.role;
+
+    const spawnId = `unit-${canonicalRole.toLowerCase()}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
     const angle = (Math.random() - 0.5) * Math.PI * 0.5;
     const offsetDist = (station.dockingRadius || 65) + 40;
     const spawnPos: Vec2D = {
@@ -5075,899 +5273,195 @@ export class SimulationEngine {
       y: station.pos.y + Math.sin(angle) * offsetDist,
     };
 
-    let newShip: ShipEntity;
+    const fMods = getFactionDoctrine(architectureFaction).modifiers;
+    const ownerMods = getFactionDoctrine(ownerFaction).modifiers;
+    const isNativeLiaalHull =
+      resolvedKey === 'LIAAL_LIGHT' ||
+      resolvedKey === 'LIAAL_MEDIUM' ||
+      resolvedKey === 'LIAAL_HEAVY' ||
+      canonicalRole === 'LIAAL_LIGHT' ||
+      canonicalRole === 'LIAAL_MEDIUM' ||
+      canonicalRole === 'LIAAL_HEAVY';
 
-    if (unitRole === 'FRIGATE') {
-      newShip = {
-        id: spawnId,
-        name: `Frigate-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'FRIGATE',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 1800.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 1000.0,
-        h2Fuel: 1000.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 80,
-        missiles: 80,
-        missileTubes: 2,
-        counterMissiles: 30,
-        counterMissilesMax: 30,
-        counterMissilesPerSalvo: 1,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 900.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.05,
-        pdplaRange: 65.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 1,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 600.0,
-        shieldHp: 600.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 1000.0,
-        hullHp: 1000.0,
-        maxRepairableHull: 1000.0,
-        crippleBarMax: 250.0,
-        crippleBar: 250.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 30000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
+    // Yestiri Tier 8-10 Apex Resonance (+25% hull/shield/salvo scaling on BB, DN, and constructed FTL City-Ship CS)
+    const isYestiriApex =
+      architectureFaction === 'YESTIRI' &&
+      (canonicalRole === 'BATTLESHIP' || canonicalRole === 'DREADNOUGHT' || canonicalRole === 'CITY_SHIP');
+    const apexMult = isYestiriApex ? 1.25 : 1.0;
+
+    const researchHullMult = isProxyForPlayer ? (this.hullHpMult || 1.0) : 1.0;
+    const researchShieldMult = isProxyForPlayer ? (this.shieldCapMult || 1.0) : 1.0;
+
+    const hullMax = Math.max(
+      40,
+      Math.round(cfg.specs.hull * (isNativeLiaalHull ? 1.0 : fMods.hullHpMult) * apexMult * researchHullMult)
+    );
+    const shieldMax =
+      cfg.specs.shield > 0
+        ? Math.max(
+            20,
+            Math.round(cfg.specs.shield * (isNativeLiaalHull ? 1.0 : fMods.shieldCapMult) * apexMult * researchShieldMult)
+          )
+        : 0;
+
+    const isLogisticsOrCivilian =
+      canonicalRole === 'MINER' ||
+      canonicalRole === 'BUILDER' ||
+      canonicalRole === 'COLLIER' ||
+      canonicalRole === 'TANKER' ||
+      canonicalRole === 'REPAIR' ||
+      canonicalRole === 'SCRAP';
+
+    const missilesMax =
+      canonicalRole === 'COLLIER'
+        ? Math.round(2000 * (ownerMods.cargoCapMult ?? 1.0))
+        : isLogisticsOrCivilian
+        ? 0
+        : Math.round((cfg.specs.missilesMax ?? cfg.specs.tubes * 20) * apexMult);
+
+    const cmMax =
+      canonicalRole === 'MINER' || canonicalRole === 'BUILDER'
+        ? 0
+        : isNativeLiaalHull
+        ? Math.max(12, cfg.specs.pdBeams * 12)
+        : isLogisticsOrCivilian
+        ? 40
+        : Math.max(30, cfg.specs.pdBeams * 30);
+
+    const h2Max =
+      canonicalRole === 'TANKER'
+        ? 15000.0
+        : canonicalRole === 'CITY_SHIP'
+        ? 12000.0
+        : canonicalRole === 'DREADNOUGHT' || canonicalRole === 'SUPER_CARRIER'
+        ? 4500.0
+        : canonicalRole === 'BATTLESHIP' || canonicalRole === 'CARRIER'
+        ? 3600.0
+        : canonicalRole === 'BATTLECRUISER' || canonicalRole === 'HEAVY_CRUISER'
+        ? 2200.0
+        : 1400.0;
+
+    const hullSpec =
+      SHIP_HULL_SPECS[resolvedKey] ||
+      SHIP_HULL_SPECS[canonicalRole] ||
+      SHIP_HULL_SPECS.FRIGATE;
+
+    const cargoCapMult = (ownerMods.cargoCapMult ?? 1.0) * (isProxyForPlayer ? (this.freighterCargoMult || 1.0) : 1.0);
+
+    const newShip: ShipEntity = {
+      id: spawnId,
+      name: `${proxyFaction && proxyFaction !== ownerFaction ? `${FACTION_REGISTRY[proxyFaction]?.tag || proxyFaction}-` : ''}${cfg.name.replace(/\s+/g, '')}-${spawnId.slice(-3).toUpperCase()}`,
+      faction: isProxyForPlayer ? 'FRIENDLY' : station.faction,
+      factionId: ownerFaction,
+      proxyFaction,
+      systemId: station.systemId,
+      role: canonicalRole,
+      shipClass: cfg.code,
+      pos: spawnPos,
+      velocity: { x: 0, y: 0 },
+      heading: angle,
+      maxSpeed: cfg.specs.speed,
+      splineActive: false,
+      splineP0: { x: 0, y: 0 },
+      splineM0: { x: 0, y: 0 },
+      splineP1: { x: 0, y: 0 },
+      splineM1: { x: 0, y: 0 },
+      splineT: 0,
+      splineDuration: 1.0,
+      h2FuelMax: h2Max,
+      h2Fuel: h2Max,
+      fuelReserveRule: isLogisticsOrCivilian ? 0.25 : 0.40,
+      missilesMax,
+      missiles: missilesMax,
+      missileTubes: isLogisticsOrCivilian ? 0 : cfg.specs.tubes,
+      counterMissiles: cmMax,
+      counterMissilesMax: cmMax,
+      counterMissilesPerSalvo: cmMax > 0 ? Math.max(1, Math.floor(cmMax / 15)) : 0,
+      counterMissileCooldown: 0.0,
+      missileCooldown: 0.0,
+      missileRange: isLogisticsOrCivilian ? 0 : 2400.0 * (fMods.missileRangeMult ?? 1.0),
+      combatStance: isLogisticsOrCivilian ? 'PASSIVE' : 'AGGRESSIVE',
+      aggressiveDoctrine: 'KILL',
+      autoFire: !isLogisticsOrCivilian,
+      ewarJammingRating: isLogisticsOrCivilian ? 0.06 : Math.min(0.35, 0.12 + cfg.specs.pdBeams * 0.025),
+      pdplaRange: cfg.specs.pdBeams > 0 ? 130.0 * (fMods.pdRangeMult ?? 1.0) : 0,
+      pdplaCooldown: 0.0,
+      pdBeams: cfg.specs.pdBeams,
+      pdplaActiveBeamTarget: null,
+      pdplaBeamTimer: 0.0,
+      pdplaBeamHit: cfg.specs.pdBeams > 0,
+      shieldHpMax: shieldMax,
+      shieldHp: shieldMax,
+      shieldHeat: 0.0,
+      shieldHeatMax: 100.0,
+      shieldOverheated: false,
+      shieldCooldownTimer: 0.0,
+      hullMax,
+      hullHp: hullMax,
+      maxRepairableHull: hullMax,
+      crippleBarMax: Math.round(hullMax * 0.8),
+      crippleBar: Math.round(hullMax * 0.8),
+      armorMitigation: fMods.armorMitigationBonus ?? 0,
+      hullState: 'OPERATIONAL',
+      permanentFrameBuckled: false,
+      radius: canonicalRole === 'CITY_SHIP' ? 75.0 : hullSpec.baseRadius,
+      renderedLength: canonicalRole === 'CITY_SHIP' ? 190.0 : hullSpec.renderedLengthPx,
+      selectionRadius: canonicalRole === 'CITY_SHIP' ? 80.0 : hullSpec.selectionRadiusPx,
+      isYestiriRing: canonicalRole === 'CITY_SHIP' ? true : undefined,
+      canFtlJump: true, // All constructed vessels (including Tier-10 Yestiri CS) are FTL-capable!
+      massRating: Math.max(20000, hullMax * 15),
+      fmsActive: false,
+      fmsMultiplier: 2.0,
+    };
+
+    if (!isLogisticsOrCivilian) {
+      applyShipArmament(newShip, resolvedKey);
+      newShip.missilesMax = missilesMax;
+      newShip.missiles = missilesMax;
+      if (resolvedKey !== 'CARRIER' && resolvedKey !== 'CV' && resolvedKey !== 'SUPER_CARRIER' && resolvedKey !== 'CVF') {
+        newShip.missileRange = 2400.0 * (fMods.missileRangeMult ?? 1.0);
+      }
+    } else if (canonicalRole === 'MINER') {
+      newShip.cargoOre = 0;
+      newShip.cargoOreMax = Math.round(1000 * cargoCapMult);
+      newShip.minerStance = 'TIMID';
+      newShip.minerState = 'STATE_SEEK';
+      newShip.isMiningVessel = true;
+    } else if (canonicalRole === 'BUILDER') {
+      const cap = Math.round(5000 * cargoCapMult);
+      newShip.materialsStored = {
+        metallic: 0,
+        metallicMax: cap,
+        organic: 0,
+        organicMax: cap,
+        ore: 0,
+        oreMax: cap,
       };
-    } else if (unitRole === 'DESTROYER') {
-      newShip = {
-        id: spawnId,
-        name: `Destroyer-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'DESTROYER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 1500.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 1200.0,
-        h2Fuel: 1200.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 150,
-        missiles: 150,
-        missileTubes: 4,
-        counterMissiles: 60,
-        counterMissilesMax: 60,
-        counterMissilesPerSalvo: 2,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 950.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.10,
-        pdplaRange: 65.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 2,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1000.0,
-        shieldHp: 1000.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 1800.0,
-        hullHp: 1800.0,
-        maxRepairableHull: 1800.0,
-        crippleBarMax: 450.0,
-        crippleBar: 450.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 45000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'LIGHT_CRUISER') {
-      newShip = {
-        id: spawnId,
-        name: `LightCruiser-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'LIGHT_CRUISER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 1200.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 1600.0,
-        h2Fuel: 1600.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 220,
-        missiles: 220,
-        missileTubes: 5,
-        counterMissiles: 80,
-        counterMissilesMax: 80,
-        counterMissilesPerSalvo: 3,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1000.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.15,
-        pdplaRange: 70.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 2,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1000.0,
-        shieldHp: 1000.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 350.0,
-        hullHp: 350.0,
-        maxRepairableHull: 350.0,
-        crippleBarMax: 280.0,
-        crippleBar: 280.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 60000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'HEAVY_CRUISER' || unitRole === 'VANGUARD') {
-      newShip = {
-        id: spawnId,
-        name: `HeavyCruiser-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'HEAVY_CRUISER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 950.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 2000.0,
-        h2Fuel: 2000.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 300,
-        missiles: 300,
-        missileTubes: 6,
-        counterMissiles: 100,
-        counterMissilesMax: 100,
-        counterMissilesPerSalvo: 4,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1050.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.20,
-        pdplaRange: 75.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 3,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1400.0,
-        shieldHp: 1400.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 500.0,
-        hullHp: 500.0,
-        maxRepairableHull: 500.0,
-        crippleBarMax: 400.0,
-        crippleBar: 400.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 80000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'BATTLECRUISER') {
-      newShip = {
-        id: spawnId,
-        name: `Battlecruiser-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'BATTLECRUISER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 800.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 2400.0,
-        h2Fuel: 2400.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 400,
-        missiles: 400,
-        missileTubes: 8,
-        counterMissiles: 120,
-        counterMissilesMax: 120,
-        counterMissilesPerSalvo: 4,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1100.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.22,
-        pdplaRange: 80.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 3,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1800.0,
-        shieldHp: 1800.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 700.0,
-        hullHp: 700.0,
-        maxRepairableHull: 700.0,
-        crippleBarMax: 550.0,
-        crippleBar: 550.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 110000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'BATTLESHIP') {
-      newShip = {
-        id: spawnId,
-        name: `Battleship-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'BATTLESHIP',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 650.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 3000.0,
-        h2Fuel: 3000.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 600,
-        missiles: 600,
-        missileTubes: 10,
-        counterMissiles: 160,
-        counterMissilesMax: 160,
-        counterMissilesPerSalvo: 6,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1200.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.25,
-        pdplaRange: 85.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 4,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 2400.0,
-        shieldHp: 2400.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 1000.0,
-        hullHp: 1000.0,
-        maxRepairableHull: 1000.0,
-        crippleBarMax: 800.0,
-        crippleBar: 800.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 150000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'DREADNOUGHT') {
-      newShip = {
-        id: spawnId,
-        name: `Dreadnought-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'DREADNOUGHT',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 500.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 4000.0,
-        h2Fuel: 4000.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 900,
-        missiles: 900,
-        missileTubes: 14,
-        counterMissiles: 240,
-        counterMissilesMax: 240,
-        counterMissilesPerSalvo: 8,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1300.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.30,
-        pdplaRange: 95.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 5,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 3500.0,
-        shieldHp: 3500.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 1600.0,
-        hullHp: 1600.0,
-        maxRepairableHull: 1600.0,
-        crippleBarMax: 1250.0,
-        crippleBar: 1250.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 220000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'CARRIER' || (unitRole as string) === 'CV') {
-      newShip = {
-        id: spawnId,
-        name: `Carrier-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'CARRIER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 550.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 4000.0,
-        h2Fuel: 4000.0,
-        fuelReserveRule: 0.35,
-        missilesMax: 800,
-        missiles: 800,
-        missileTubes: 8,
-        counterMissiles: 200,
-        counterMissilesMax: 200,
-        counterMissilesPerSalvo: 6,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1500.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.32,
-        pdplaRange: 90.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 6,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 4500.0,
-        shieldHp: 4500.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 1800.0,
-        hullHp: 1800.0,
-        maxRepairableHull: 1800.0,
-        crippleBarMax: 1400.0,
-        crippleBar: 1400.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 240000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'SUPER_CARRIER' || (unitRole as string) === 'CVF') {
-      newShip = {
-        id: spawnId,
-        name: `ApexCarrier-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'SUPER_CARRIER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 500.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 5000.0,
-        h2Fuel: 5000.0,
-        fuelReserveRule: 0.35,
-        missilesMax: 1200,
-        missiles: 1200,
-        missileTubes: 12,
-        counterMissiles: 300,
-        counterMissilesMax: 300,
-        counterMissilesPerSalvo: 8,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 1700.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: false,
-        ewarJammingRating: 0.35,
-        pdplaRange: 100.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 8,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 6000.0,
-        shieldHp: 6000.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 2600.0,
-        hullHp: 2600.0,
-        maxRepairableHull: 2600.0,
-        crippleBarMax: 2000.0,
-        crippleBar: 2000.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 300000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'CITY_SHIP' || (unitRole as string) === 'CS') {
-      newShip = {
-        id: spawnId,
-        name: `CityShip-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        factionId: (this as any).playerFaction || 'YESTIRI',
-        role: 'CITY_SHIP',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 420.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 12000.0,
-        h2Fuel: 12000.0,
-        fuelReserveRule: 0.30,
-        missilesMax: 3000,
-        missiles: 3000,
-        missileTubes: 24,
-        counterMissiles: 800,
-        counterMissilesMax: 800,
-        counterMissilesPerSalvo: 16,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 2200.0,
-        combatStance: 'DEFENSIVE',
-        aggressiveDoctrine: 'KILL',
-        autoFire: true,
-        ewarJammingRating: 0.45,
-        pdplaRange: 120.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 12,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 12000.0,
-        shieldHp: 12000.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 5000.0,
-        hullHp: 5000.0,
-        maxRepairableHull: 5000.0,
-        crippleBarMax: 4000.0,
-        crippleBar: 4000.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 450000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-        renderedLength: 190.0,
-        radius: 75.0,
-        selectionRadius: 80.0,
-        isYestiriRing: true,
-      };
-    } else if (unitRole === 'COLLIER') {
-      newShip = {
-        id: spawnId,
-        name: `Collier-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'COLLIER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 800.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 3000.0,
-        h2Fuel: 3000.0,
-        fuelReserveRule: 0.25,
-        missilesMax: 2000,
-        missiles: 2000,
-        missileTubes: 0,
-        counterMissiles: 40,
-        counterMissilesMax: 40,
-        counterMissilesPerSalvo: 2,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 0,
-        combatStance: 'PASSIVE',
-        autoFire: false,
-        ewarJammingRating: 0.08,
-        pdplaRange: 65.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 2,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1200.0,
-        shieldHp: 1200.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 400.0,
-        hullHp: 400.0,
-        maxRepairableHull: 400.0,
-        crippleBarMax: 300.0,
-        crippleBar: 300.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 60000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'TANKER') {
-      newShip = {
-        id: spawnId,
-        name: `Tanker-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'TANKER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 850.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 15000.0,
-        h2Fuel: 15000.0,
-        fuelReserveRule: 0.15,
-        missilesMax: 0,
-        missiles: 0,
-        missileTubes: 0,
-        counterMissiles: 40,
-        counterMissilesMax: 40,
-        counterMissilesPerSalvo: 2,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 0,
-        combatStance: 'PASSIVE',
-        autoFire: false,
-        ewarJammingRating: 0.08,
-        pdplaRange: 65.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 2,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1100.0,
-        shieldHp: 1100.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 380.0,
-        hullHp: 380.0,
-        maxRepairableHull: 380.0,
-        crippleBarMax: 280.0,
-        crippleBar: 280.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 55000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'REPAIR' || (unitRole as string) === 'REP_SHIP') {
-      newShip = {
-        id: spawnId,
-        name: `RepairShip-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'REPAIR',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 800.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 3500.0,
-        h2Fuel: 3500.0,
-        fuelReserveRule: 0.25,
-        missilesMax: 0,
-        missiles: 0,
-        missileTubes: 0,
-        counterMissiles: 40,
-        counterMissilesMax: 40,
-        counterMissilesPerSalvo: 2,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 0,
-        combatStance: 'PASSIVE',
-        autoFire: false,
-        ewarJammingRating: 0.10,
-        pdplaRange: 65.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 2,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 1400.0,
-        shieldHp: 1400.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 450.0,
-        hullHp: 450.0,
-        maxRepairableHull: 450.0,
-        crippleBarMax: 350.0,
-        crippleBar: 350.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 65000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else if (unitRole === 'SCRAP' || (unitRole as string) === 'SALVAGER') {
-      newShip = {
-        id: spawnId,
-        name: `Salvager-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'SCRAP',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 900.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 3000.0,
-        h2Fuel: 3000.0,
-        fuelReserveRule: 0.25,
-        missilesMax: 0,
-        missiles: 0,
-        missileTubes: 0,
-        counterMissiles: 20,
-        counterMissilesMax: 20,
-        counterMissilesPerSalvo: 1,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 0,
-        combatStance: 'PASSIVE',
-        autoFire: false,
-        ewarJammingRating: 0.05,
-        pdplaRange: 60.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 1,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: true,
-        shieldHpMax: 900.0,
-        shieldHp: 900.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 350.0,
-        hullHp: 350.0,
-        maxRepairableHull: 350.0,
-        crippleBarMax: 250.0,
-        crippleBar: 250.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 50000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-      };
-    } else {
-      // MINER
-      newShip = {
-        id: spawnId,
-        name: `Prospector-${spawnId.slice(-3).toUpperCase()}`,
-        faction: 'FRIENDLY',
-        role: 'MINER',
-        pos: spawnPos,
-        velocity: { x: 0, y: 0 },
-        heading: angle,
-        maxSpeed: 900.0,
-        splineActive: false,
-        splineP0: { x: 0, y: 0 },
-        splineM0: { x: 0, y: 0 },
-        splineP1: { x: 0, y: 0 },
-        splineM1: { x: 0, y: 0 },
-        splineT: 0,
-        splineDuration: 1.0,
-        h2FuelMax: 2000.0,
-        h2Fuel: 2000.0,
-        fuelReserveRule: 0.40,
-        missilesMax: 0,
-        missiles: 0,
-        counterMissiles: 0,
-        counterMissileCooldown: 0.0,
-        missileCooldown: 0.0,
-        missileRange: 0.0,
-        combatStance: 'PASSIVE',
-        autoFire: false,
-        ewarJammingRating: 0.02,
-        pdplaRange: 0.0,
-        pdplaCooldown: 0.0,
-        pdBeams: 0,
-        pdplaActiveBeamTarget: null,
-        pdplaBeamTimer: 0.0,
-        pdplaBeamHit: false,
-        shieldHpMax: 0.0,
-        shieldHp: 0.0,
-        shieldHeat: 0.0,
-        shieldHeatMax: 100.0,
-        shieldOverheated: false,
-        shieldCooldownTimer: 0.0,
-        hullMax: 80.0,
-        hullHp: 80.0,
-        maxRepairableHull: 80.0,
-        crippleBarMax: 60.0,
-        crippleBar: 60.0,
-        hullState: 'OPERATIONAL',
-        permanentFrameBuckled: false,
-        massRating: 25000.0,
-        fmsActive: false,
-        fmsMultiplier: 1.5,
-        cargoOre: 0,
-        cargoOreMax: 1000,
-        minerStance: 'TIMID',
-        minerState: 'STATE_SEEK',
-      };
+      newShip.cargoCapacity = { metallic: cap, organic: cap, ore: cap };
+      newShip.cargoOre = 0;
+      newShip.cargoOreMax = cap;
+      newShip.builderState = 'STATE_BUILDER_IDLE';
+    } else if (canonicalRole === 'SCRAP') {
+      newShip.scrapStored = 0;
+      newShip.scrapCapacity = Math.round(5000 * cargoCapMult);
     }
 
-    // Apply faction designation & proxy enhancements
-    newShip.factionId = commissionerFaction || station.factionId || this.playerFaction;
-    newShip.proxyFaction = proxyFaction;
-    newShip.systemId = station.systemId;
-
-    const effectiveFaction = proxyFaction || newShip.factionId;
-    if (effectiveFaction === 'GARN') {
-      newShip.hullMax = Math.round(newShip.hullMax * 1.65);
-      newShip.hullHp = newShip.hullMax;
-      newShip.shieldHpMax = Math.round(newShip.shieldHpMax * 1.35);
-      newShip.shieldHp = newShip.shieldHpMax;
-      newShip.maxSpeed = Math.round(newShip.maxSpeed * 0.65);
-    } else if (effectiveFaction === 'ALDONAH') {
-      newShip.hullMax = Math.round(newShip.hullMax * 1.30);
-      newShip.hullHp = newShip.hullMax;
-      newShip.shieldHpMax = Math.round(newShip.shieldHpMax * 0.90);
-      newShip.shieldHp = newShip.shieldHpMax;
-      newShip.armorMitigation = 0.30;
-      newShip.maxSpeed = Math.round(newShip.maxSpeed * 0.85);
-    } else if (effectiveFaction === 'YESTIRI') {
-      newShip.shieldHpMax = Math.round(newShip.shieldHpMax * 1.40);
-      newShip.shieldHp = newShip.shieldHpMax;
-      newShip.maxSpeed = Math.round(newShip.maxSpeed * 0.90);
-    } else if (effectiveFaction === 'LIAAL' && !proxyFaction) {
-      newShip.hullMax = Math.round(newShip.hullMax * 0.30);
-      newShip.hullHp = newShip.hullMax;
-      newShip.shieldHpMax = Math.round(newShip.shieldHpMax * 0.30);
-      newShip.shieldHp = newShip.shieldHpMax;
-      newShip.maxSpeed = Math.round(newShip.maxSpeed * 1.05);
-      if (newShip.cargoOreMax) newShip.cargoOreMax = Math.round(newShip.cargoOreMax * 2.0);
-    } else if (effectiveFaction === 'KOVAK') {
-      newShip.hullMax = Math.round(newShip.hullMax * 0.40);
-      newShip.hullHp = newShip.hullMax;
-      newShip.maxRepairableHull = newShip.hullMax;
-      newShip.crippleBarMax = Math.round(newShip.hullMax * 0.25);
-      newShip.crippleBar = newShip.crippleBarMax;
-      newShip.shieldHpMax = Math.round(newShip.shieldHpMax * 0.40);
-      newShip.shieldHp = newShip.shieldHpMax;
-      newShip.maxSpeed = Math.round(newShip.maxSpeed * 1.10);
-    }
-
-    applyShipKinematics(newShip, unitRole);
+    // applyShipKinematics scales speed/accel cleanly once using proxyFaction || factionId (no double-scaling!)
+    applyShipKinematics(newShip, canonicalRole);
     const sanitized = this.sanitizeShip(newShip);
     this.ships.push(sanitized);
+    this.invalidateEntityIndexes();
 
-    // If shipyard/HQ has a designated rally point, immediately dispatch the newly commissioned vessel
-    if (station.rallyPoint) {
+    // Proxy Rule 4: Allied proxy-built hulls rally to Liaal's HQ (or Liaal's HQ rally point) upon launch
+    const isLiaalProxySpawn =
+      ownerFaction === 'LIAAL' && proxyFaction && proxyFaction !== 'LIAAL';
+    if (isLiaalProxySpawn) {
+      const playerHq = this.getHQ();
+      const targetRally = playerHq?.rallyPoint || playerHq?.pos || station.rallyPoint;
+      if (targetRally && (!playerHq?.systemId || playerHq.systemId === sanitized.systemId)) {
+        this.setAutonomousSplineOrder(sanitized, targetRally);
+      }
+    } else if (station.rallyPoint) {
       this.setAutonomousSplineOrder(sanitized, station.rallyPoint);
     }
   }
@@ -6006,29 +5500,73 @@ export class SimulationEngine {
     return station.allowProxyBuild;
   }
 
-  public queueBuildOrder(stationId: string, unitRole: NavalUnitRole): boolean {
+  public queueBuildOrder(stationId: string, unitRoleOrClass: NavalUnitRole | string): boolean {
     const station = this.ships.find((s) => s.id === stationId);
     if (!station) return false;
 
+    // If Liaal is commissioning on an allied non-Liaal shipyard, route through Allied Proxy-Build 4-Rule flow!
+    if (this.playerFaction === 'LIAAL' && station.factionId && station.factionId !== 'LIAAL') {
+      const proxyRes = this.commissionProxyBuildOrder(stationId, String(unitRoleOrClass));
+      return proxyRes.success;
+    }
+
     const res = handleBuildShip(
       station,
-      unitRole,
+      String(unitRoleOrClass),
       () => this.getHQResources(),
       (m, o, n) => {
         const hq = this.getHQ();
         if (hq && hq.resources) {
-          hq.resources.metallic -= m;
-          hq.resources.organic -= o;
+          hq.resources.metallic = Math.max(0, hq.resources.metallic - m);
+          hq.resources.organic = Math.max(0, hq.resources.organic - o);
           if (n && hq.resources.neridium !== undefined) {
-            hq.resources.neridium = Math.max(0, hq.resources.neridium - n);
+            hq.resources.neridium = Math.max(0, Math.round((hq.resources.neridium - n) * 10) / 10);
           }
         }
       },
       (cat, msg, lvl) => this.addLog(cat, msg, lvl),
-      this.researchManager.getResearchState()
+      this.researchManager.getResearchState(),
+      this.playerFaction
     );
 
     return res.success;
+  }
+
+  public commissionProxyBuildOrder(stationId: string, shipClass: string): { success: boolean; error?: string } {
+    const station = this.ships.find((s) => s.id === stationId);
+    if (!station) return { success: false, error: 'Target shipyard not found.' };
+    if (this.playerFaction !== 'LIAAL') {
+      return { success: false, error: 'Only Liaal Trade Hegemony can commission Allied Proxy hulls.' };
+    }
+    const allyFaction = (station.factionId || 'NOVAN') as FactionId;
+    const hq = this.getHQ();
+    if (!hq || !hq.resources) {
+      return { success: false, error: 'Liaal HQ resource vaults offline.' };
+    }
+
+    const res = queueProduction(
+      shipClass,
+      station,
+      {
+        ships: this.ships,
+        playerFaction: this.playerFaction,
+        diplomacyPlayers: (this.diplomacyState as any)?.players,
+        diplomacyState: this.diplomacyState,
+        hqStockpiles: hq.resources,
+        resources: hq.resources,
+        unlockedTechs: this.researchManager.completedNodes,
+        researchManager: this.researchManager,
+        getHQ: () => this.getHQ(),
+        addLog: (cat: any, msg: string, lvl?: any) => this.addLog(cat, msg, lvl, true, this.playerFaction),
+      },
+      'LIAAL',
+      allyFaction
+    );
+
+    if (!res.success && res.error) {
+      this.addLog('LOGISTICS', `[PROXY REJECTED] ${res.error}`, 'warn', true, this.playerFaction);
+    }
+    return res;
   }
 
   public togglePause(): boolean {
@@ -6067,7 +5605,7 @@ export class SimulationEngine {
   public initiateMicroJump(shipId: string, targetCoords: Vec2D): boolean {
     const ship = this.ships.find((s) => s.id === shipId);
     if (!ship) return false;
-    const isNovan = ship.factionId === 'NOVAN' || this.playerFaction === 'NOVAN' || (ship as any).isNovan;
+    const isNovan = (ship.proxyFaction || ship.factionId) === 'NOVAN' || Boolean((ship as any).isNovan);
     const res = initiateMicroJump(ship, targetCoords, isNovan);
     if (res.success) {
       this.addLog(
@@ -6123,11 +5661,17 @@ export class SimulationEngine {
     if (hq && hq.resources) {
       hq.resources.metallic = Math.min(hq.resources.maxMetallic, hq.resources.metallic + item.costMetallic);
       hq.resources.organic = Math.min(hq.resources.maxOrganic, hq.resources.organic + item.costOrganic);
+      if (item.costNeridium && hq.resources.neridium !== undefined) {
+        hq.resources.neridium = Math.min(
+          hq.resources.maxNeridium ?? 1000,
+          Math.round((hq.resources.neridium + item.costNeridium) * 10) / 10
+        );
+      }
     }
 
     this.addLog(
       'LOGISTICS',
-      `Order [${item.name}] cancelled. 100% refund processed (${item.costMetallic} Met, ${item.costOrganic} Org returned to HQ).`,
+      `Order [${item.name}] cancelled. 100% refund processed (${item.costMetallic} Met, ${item.costOrganic} Org${item.costNeridium ? `, ${item.costNeridium} Neridium` : ''} returned to HQ).`,
       'info'
     );
     return true;
@@ -6191,10 +5735,18 @@ export class SimulationEngine {
       hq.resources.organic -= costOrg;
     }
 
+    const fMods = getFactionDoctrine(this.playerFaction).modifiers;
+    const fixedMult = fMods.fixedDefenseMult ?? 1.0;
+    const baseYardHull = isHeavy ? 15000.0 : isMedium ? 7500.0 : 4000.0;
+    const baseYardShield = isHeavy ? 10000.0 : isMedium ? 5000.0 : 3000.0;
+    const scaledHull = Math.max(200, Math.round(baseYardHull * fixedMult));
+    const scaledShield = Math.max(100, Math.round(baseYardShield * fixedMult));
+
     const newShipyard: ShipEntity = {
       id: shipyardId,
       name: `${yardName.split(' ')[0]}-Shipyard-${this.ships.filter((s) => s.role === yardRole).length + 1}`,
       faction: 'FRIENDLY',
+      factionId: this.playerFaction,
       role: yardRole,
       structureType: shipyardType,
       pos: shipyardPos,
@@ -6220,34 +5772,37 @@ export class SimulationEngine {
       counterMissilesPerSalvo: isHeavy ? 4 : isMedium ? 3 : 2,
       counterMissileCooldown: 0.0,
       missileCooldown: 0.0,
-      missileRange: isHeavy ? 1200.0 : isMedium ? 1000.0 : 850.0,
+      missileRange: 2400.0,
       combatStance: 'DEFENSIVE',
       autoFire: false,
       ewarJammingRating: isHeavy ? 0.25 : isMedium ? 0.20 : 0.15,
-      pdplaRange: isHeavy ? 85.0 : isMedium ? 75.0 : 65.0,
+      pdplaRange: (isHeavy ? 170.0 : isMedium ? 150.0 : 130.0) * (fMods.pdRangeMult ?? 1.0),
       pdplaCooldown: 0.0,
       pdBeams: isHeavy ? 4 : isMedium ? 3 : 2,
       pdplaActiveBeamTarget: null,
       pdplaBeamTimer: 0.0,
       pdplaBeamHit: true,
-      shieldHpMax: isHeavy ? 6000.0 : isMedium ? 4500.0 : 3000.0,
-      shieldHp: isHeavy ? 6000.0 : isMedium ? 4500.0 : 3000.0,
+      shieldHpMax: scaledShield,
+      shieldHp: scaledShield,
       shieldHeat: 0.0,
       shieldHeatMax: 100.0,
       shieldOverheated: false,
       shieldCooldownTimer: 0.0,
-      hullMax: isHeavy ? 5000.0 : isMedium ? 3500.0 : 2500.0,
-      hullHp: isHeavy ? 5000.0 : isMedium ? 3500.0 : 2500.0,
-      maxRepairableHull: isHeavy ? 5000.0 : isMedium ? 3500.0 : 2500.0,
-      crippleBarMax: isHeavy ? 4000.0 : isMedium ? 2800.0 : 2000.0,
-      crippleBar: isHeavy ? 4000.0 : isMedium ? 2800.0 : 2000.0,
+      hullMax: scaledHull,
+      hullHp: scaledHull,
+      maxRepairableHull: scaledHull,
+      crippleBarMax: Math.round(scaledHull * 0.8),
+      crippleBar: Math.round(scaledHull * 0.8),
+      armorMitigation: fMods.armorMitigationBonus ?? 0,
       hullState: 'OPERATIONAL',
       permanentFrameBuckled: false,
       massRating: isHeavy ? 350000.0 : isMedium ? 220000.0 : 150000.0,
       fmsActive: false,
       fmsMultiplier: 1.0,
-      dockingRadius: isHeavy ? 90.0 : isMedium ? 75.0 : 60.0,
+      dockingRadius: isHeavy ? 130.0 : isMedium ? 95.0 : 75.0,
       productionQueue: [],
+      allowProxyBuild: true,
+      parallelBuildSlots: this.playerFaction === 'KOVAK' && yardRole === 'SY_LIGHT' ? 2 : 1,
       inGravityWell: builder.inGravityWell,
       gravityWellBody: builder.gravityWellBody,
       capturedReferenceFrame: builder.capturedReferenceFrame
@@ -6291,7 +5846,8 @@ export class SimulationEngine {
       structureType,
       targetPos,
       context,
-      (type, pos, hostPlanet, bId) => this.sanitizeShip(createGhostStructureEntity(type, pos, hostPlanet, bId))
+      (type, pos, hostPlanet, bId) =>
+        this.sanitizeShip(createGhostStructureEntity(type, pos, hostPlanet, bId, 1, this.playerFaction))
     );
   }
 

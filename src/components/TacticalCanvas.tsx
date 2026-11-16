@@ -1,23 +1,19 @@
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import { SimulationEngine } from '../simulation/engine';
-import { ShipEntity, MissileEntity, Vec2D, StructureType, ShipRole, RockyPlanet, GasGiant, SolarSystem } from '../types';
+import { ShipEntity, Vec2D, StructureType, ShipRole, RockyPlanet, GasGiant, SolarSystem } from '../types';
 import { STRUCTURE_CATALOG } from '../simulation/structures';
 import { placementController } from '../simulation/placementController';
 import { constructionManager } from '../simulation/constructionManager';
-import { hermiteInterpolate, distSq } from '../simulation/hermite';
+import { distSq } from '../simulation/hermite';
 import {
   renderProceduralShip,
   renderCherenkovJumpTrail,
   renderCherenkovSpoolGlow,
   renderGalacticJumpConduit,
   getShipVisualScaleMultiplier,
-  isCitadelEntity,
-  isOrbitalStructureEntity,
 } from './shipRenderer';
 import {
   renderSolarSystem,
-  drawSystemStar,
-  drawEnhancedStar,
   drawEnhancedSystemStar,
   drawEnhancedPlanet,
 } from './celestialRenderer';
@@ -27,17 +23,14 @@ import { raycastSelectShip, marqueeSelectShips } from '../simulation/selectionCo
 import { PlanetaryCard } from './PlanetaryCard';
 import { planetController, validateColonization } from '../simulation/planetController';
 import { renderSensorOverlay } from './radarOverlay';
-import { BASE_TACTICAL_RANGES, resolveRCSWeight } from '../simulation/sensorController';
-import { getBaseRadarRadius, calculateEntitySensors } from '../simulation/sensors';
-import { renderTacticalRangeReticles, renderSensorContactBlip, renderFogOfWarContactBlip } from './sensorRenderer';
-import { renderOrdnanceBatched } from './ordnanceRenderer';
 import {
-  calculateMinZoom,
-  calculateGalaxyRadius,
-  calculateBoundaryRadius,
-  getCanvasLodTier,
-  CanvasLodTier,
-} from '../simulation/cameraController';
+  BASE_TACTICAL_RANGES,
+  resolveRCSWeight,
+  getBaseRadarRadius,
+  calculateEntitySensors,
+} from '../simulation/sensorController';
+import { renderTacticalRangeReticles, renderFogOfWarContactBlip } from './sensorRenderer';
+import { calculateMinZoom } from '../simulation/cameraController';
 import { FACTION_REGISTRY } from '../simulation/factions/factionRegistry';
 
 export function getShipFactionPalette(ship: any) {
@@ -386,9 +379,27 @@ function renderGalacticJumpShips(
   }
 }
 
-// Module-level or ref-backed scratch canvas to prevent per-frame DOM allocation
+// Module-level scratch buffers to prevent per-frame DOM and GC allocations
 let fogCanvas: HTMLCanvasElement | null = null;
 let fogCtx: CanvasRenderingContext2D | null = null;
+const FOG_RESOLUTION_SCALE = 0.5;
+
+const MAX_SCRATCH_TRAIL = 128;
+const SCRATCH_TRAIL_X = new Float64Array(MAX_SCRATCH_TRAIL);
+const SCRATCH_TRAIL_Y = new Float64Array(MAX_SCRATCH_TRAIL);
+
+function extractNumericId(id: string | number | undefined): number {
+  if (typeof id === 'number') return id || 1;
+  if (!id) return 1;
+  let acc = 0;
+  for (let i = 0, len = id.length; i < len; i++) {
+    const code = id.charCodeAt(i);
+    if (code >= 48 && code <= 57) {
+      acc = acc * 10 + (code - 48);
+    }
+  }
+  return acc || 1;
+}
 
 function getFogBuffer(width: number, height: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
   if (!fogCanvas) {
@@ -415,104 +426,150 @@ export function drawFogOfWarOverlay(
     return;
   }
 
-  const buffer = getFogBuffer(width, height);
+  const fw = Math.max(1, Math.ceil(width * FOG_RESOLUTION_SCALE));
+  const fh = Math.max(1, Math.ceil(height * FOG_RESOLUTION_SCALE));
+  const buffer = getFogBuffer(fw, fh);
   if (!buffer) return;
   const { canvas: fCanvas, ctx: fCtx } = buffer;
 
-  // 1. Reset offscreen buffer with ambient FOW darkness
+  // 1. Reset half-resolution offscreen buffer with ambient FOW darkness (75% lower fill-rate cost)
   fCtx.save();
   fCtx.globalCompositeOperation = 'source-over';
-  fCtx.clearRect(0, 0, width, height);
-  fCtx.fillStyle = 'rgba(2, 6, 14, 0.55)'; // Deep tactical space haze
-  fCtx.fillRect(0, 0, width, height);
+  fCtx.clearRect(0, 0, fw, fh);
+  fCtx.fillStyle = 'rgba(2, 6, 14, 0.55)';
+  fCtx.fillRect(0, 0, fw, fh);
 
   // 2. Carve out active radar bubbles strictly from the offscreen fog buffer
   fCtx.globalCompositeOperation = 'destination-out';
 
-  // 2A. Player allied radar bubbles
+  // 2A. Player allied radar bubbles (viewport-culled)
   for (let i = 0; i < playerEmitters.length; i++) {
     const em = playerEmitters[i];
-    const screenX = (em.x - camera.x) * camera.zoom + width / 2;
-    const screenY = (em.y - camera.y) * camera.zoom + height / 2;
+    const screenX = (em.x - camera.x) * camera.zoom + width * 0.5;
+    const screenY = (em.y - camera.y) * camera.zoom + height * 0.5;
     const screenRadius = em.radarR * camera.zoom;
 
-    if (screenRadius > 2) {
-      const grad = fCtx.createRadialGradient(
-        screenX, screenY, screenRadius * 0.7,
-        screenX, screenY, screenRadius
-      );
-      grad.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)'); // Full clear
-      grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)'); // Soft edge falloff
-
-      fCtx.fillStyle = grad;
-      fCtx.beginPath();
-      fCtx.arc(screenX, screenY, screenRadius, 0, Math.PI * 2);
-      fCtx.fill();
+    if (
+      screenRadius <= 2 ||
+      screenX + screenRadius < 0 ||
+      screenX - screenRadius > width ||
+      screenY + screenRadius < 0 ||
+      screenY - screenRadius > height
+    ) {
+      continue;
     }
+
+    const fx = screenX * FOG_RESOLUTION_SCALE;
+    const fy = screenY * FOG_RESOLUTION_SCALE;
+    const fr = screenRadius * FOG_RESOLUTION_SCALE;
+
+    const grad = fCtx.createRadialGradient(fx, fy, fr * 0.7, fx, fy, fr);
+    grad.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
+    grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+
+    fCtx.fillStyle = grad;
+    fCtx.beginPath();
+    fCtx.arc(fx, fy, fr, 0, Math.PI * 2);
+    fCtx.fill();
   }
 
-  // 2B. Stellar illumination cutouts for each star system
-  const systems = state?.systems || [];
-  const starsToCut: { x: number; y: number; radius: number }[] = [];
-  if (systems.length > 0) {
+  // 2B. Stellar illumination cutouts for each star system (viewport-culled)
+  const systems = state?.systems;
+  if (Array.isArray(systems) && systems.length > 0) {
     for (let s = 0; s < systems.length; s++) {
       const sys = systems[s];
-      const sx = sys.center ? sys.center.x : (sys.solarSystem?.star?.pos?.x ?? 0);
-      const sy = sys.center ? sys.center.y : (sys.solarSystem?.star?.pos?.y ?? 0);
-      const sr = sys.starRadius || sys.solarSystem?.star?.radius || 5500;
-      starsToCut.push({ x: sx, y: sy, radius: sr });
+      const starX = sys.center ? sys.center.x : (sys.solarSystem?.star?.pos?.x ?? 0);
+      const starY = sys.center ? sys.center.y : (sys.solarSystem?.star?.pos?.y ?? 0);
+      const starWorldR = sys.starRadius || sys.solarSystem?.star?.radius || 5500;
+      const screenX = (starX - camera.x) * camera.zoom + width * 0.5;
+      const screenY = (starY - camera.y) * camera.zoom + height * 0.5;
+      const starRadius = starWorldR * camera.zoom;
+      const illuminationRadius = Math.max(8, starRadius * 3.5);
+
+      if (
+        screenX + illuminationRadius < 0 ||
+        screenX - illuminationRadius > width ||
+        screenY + illuminationRadius < 0 ||
+        screenY - illuminationRadius > height
+      ) {
+        continue;
+      }
+
+      const fx = screenX * FOG_RESOLUTION_SCALE;
+      const fy = screenY * FOG_RESOLUTION_SCALE;
+      const fInnerR = starRadius * 0.6 * FOG_RESOLUTION_SCALE;
+      const fOuterR = illuminationRadius * FOG_RESOLUTION_SCALE;
+
+      const starHoleGrad = fCtx.createRadialGradient(fx, fy, fInnerR, fx, fy, fOuterR);
+      starHoleGrad.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
+      starHoleGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.85)');
+      starHoleGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+
+      fCtx.fillStyle = starHoleGrad;
+      fCtx.beginPath();
+      fCtx.arc(fx, fy, fOuterR, 0, Math.PI * 2);
+      fCtx.fill();
     }
   } else if (state?.solarSystem?.star) {
     const st = state.solarSystem.star;
-    starsToCut.push({ x: st.pos?.x ?? 0, y: st.pos?.y ?? 0, radius: st.radius || 5500 });
-  }
-
-  for (let s = 0; s < starsToCut.length; s++) {
-    const star = starsToCut[s];
-    const screenX = (star.x - camera.x) * camera.zoom + width / 2;
-    const screenY = (star.y - camera.y) * camera.zoom + height / 2;
-
-    // Pierce fog out to 3.5x star radius for natural solar glare
-    const starRadius = (star.radius || 5500) * camera.zoom;
+    const screenX = ((st.pos?.x ?? 0) - camera.x) * camera.zoom + width * 0.5;
+    const screenY = ((st.pos?.y ?? 0) - camera.y) * camera.zoom + height * 0.5;
+    const starRadius = (st.radius || 5500) * camera.zoom;
     const illuminationRadius = Math.max(8, starRadius * 3.5);
 
-    const starHoleGrad = fCtx.createRadialGradient(
-      screenX, screenY, starRadius * 0.6,
-      screenX, screenY, illuminationRadius
-    );
-    starHoleGrad.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');  // 100% fog removal at core
-    starHoleGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.85)'); // High clarity through inner corona
-    starHoleGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');  // Soft falloff into deep-space haze
+    if (
+      screenX + illuminationRadius >= 0 &&
+      screenX - illuminationRadius <= width &&
+      screenY + illuminationRadius >= 0 &&
+      screenY - illuminationRadius <= height
+    ) {
+      const fx = screenX * FOG_RESOLUTION_SCALE;
+      const fy = screenY * FOG_RESOLUTION_SCALE;
+      const fInnerR = starRadius * 0.6 * FOG_RESOLUTION_SCALE;
+      const fOuterR = illuminationRadius * FOG_RESOLUTION_SCALE;
 
-    fCtx.fillStyle = starHoleGrad;
-    fCtx.beginPath();
-    fCtx.arc(screenX, screenY, illuminationRadius, 0, Math.PI * 2);
-    fCtx.fill();
+      const starHoleGrad = fCtx.createRadialGradient(fx, fy, fInnerR, fx, fy, fOuterR);
+      starHoleGrad.addColorStop(0.0, 'rgba(0, 0, 0, 1.0)');
+      starHoleGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0.85)');
+      starHoleGrad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+
+      fCtx.fillStyle = starHoleGrad;
+      fCtx.beginPath();
+      fCtx.arc(fx, fy, fOuterR, 0, Math.PI * 2);
+      fCtx.fill();
+    }
   }
   fCtx.restore();
 
-  // 3. Blit the punctured fog mask cleanly onto the main canvas
+  // 3. Blit the punctured half-resolution fog mask cleanly onto the main canvas
   mainCtx.save();
   mainCtx.globalCompositeOperation = 'source-over';
-  mainCtx.drawImage(fCanvas, 0, 0);
+  mainCtx.drawImage(fCanvas, 0, 0, fw, fh, 0, 0, width, height);
   mainCtx.restore();
 
-  // 4. Subtle cyan boundary line indicating radar coverage
+  // 4. Subtle cyan boundary line indicating radar coverage (batched & viewport-culled)
   mainCtx.save();
   mainCtx.strokeStyle = 'rgba(0, 240, 255, 0.25)';
   mainCtx.lineWidth = 1;
   mainCtx.setLineDash([6, 6]);
+  mainCtx.beginPath();
   for (let i = 0; i < playerEmitters.length; i++) {
     const em = playerEmitters[i];
-    const screenX = (em.x - camera.x) * camera.zoom + width / 2;
-    const screenY = (em.y - camera.y) * camera.zoom + height / 2;
+    const screenX = (em.x - camera.x) * camera.zoom + width * 0.5;
+    const screenY = (em.y - camera.y) * camera.zoom + height * 0.5;
     const screenRadius = em.radarR * camera.zoom;
-    if (screenRadius > 4) {
-      mainCtx.beginPath();
+    if (
+      screenRadius > 4 &&
+      screenX + screenRadius >= 0 &&
+      screenX - screenRadius <= width &&
+      screenY + screenRadius >= 0 &&
+      screenY - screenRadius <= height
+    ) {
+      mainCtx.moveTo(screenX + screenRadius, screenY);
       mainCtx.arc(screenX, screenY, screenRadius, 0, Math.PI * 2);
-      mainCtx.stroke();
     }
   }
+  mainCtx.stroke();
   mainCtx.restore();
 }
 
@@ -542,16 +599,8 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
   const selectedPlanetRef = useRef<RockyPlanet | GasGiant | null>(null);
 
   // Dynamic Camera Bounds & Zoom Configuration:
-  // minZoom = 0.00035 / sqrt(systemCount) (Single system: ~0.0008)
-  // boundaryRadius = galaxyRadius + 200,000 km
   const systemCount = (engine as any).systems?.length || 1;
   const minZoom = calculateMinZoom(systemCount);
-  const galaxyRadius = calculateGalaxyRadius(
-    systemCount,
-    (engine as any).config?.systemSpacing ?? 250000,
-    (engine as any).systems
-  );
-  const boundaryRadius = calculateBoundaryRadius(galaxyRadius);
   const MAX_ZOOM = 2.5;
 
   const cameraRef = useRef({
@@ -795,88 +844,71 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
 
     const currentTick = (engine as any).simulationTick ?? (engine as any).tick ?? Math.round(((engine as any).time || 0) * 30);
 
+    const hqCandidate = engine.getHQ();
+    const garnRingHq =
+      hqCandidate && (hqCandidate.isGarnRing || hqCandidate.hqType === 'GARN_RING_CITADEL')
+        ? hqCandidate
+        : null;
+
     for (const sys of systemsToRender) {
+      const starCenter = sys.center || sys.solarSystem?.star?.pos || { x: 0, y: 0 };
+
       if (sys.solarSystem) {
         renderSolarSystem(ctx, sys.solarSystem, cam, width, height, worldToScreen, jumpModeActive, sys);
       } else {
-        // Celestial pass fallback: Call drawEnhancedSystemStar for standalone system star
+        // Standalone system fallback when full SolarSystem object is omitted
         const starRadius = sys.starRadius || 5200;
         const starType = sys.starType || 'YELLOW_DWARF';
         drawEnhancedSystemStar(
           ctx,
           {
-            x: sys.center?.x ?? 0,
-            y: sys.center?.y ?? 0,
+            x: starCenter.x,
+            y: starCenter.y,
             radius: starRadius,
             starType,
           },
           camViewport,
           currentTick
         );
+        if (Array.isArray(sys.planets)) {
+          for (const planet of sys.planets) {
+            drawEnhancedPlanet(ctx, planet, starCenter, camViewport);
+          }
+        }
       }
 
-      // Celestial pass: Call drawEnhancedPlanet for each planet, passing sys.center as starCenter
-      const starCenter = sys.center || sys.solarSystem?.star?.pos || { x: 0, y: 0 };
-      const systemPlanets = (sys.planets && sys.planets.length > 0)
-        ? sys.planets
-        : [
-            ...(sys.solarSystem?.rockyPlanets || []),
-            ...(sys.solarSystem?.gasGiants || []),
-          ];
-      for (const planet of systemPlanets) {
-        drawEnhancedPlanet(ctx, planet, starCenter, camViewport);
-
-        // Garn Planetary Ring HQ (renders around host planet with HQ anchor)
-        const garnHq = (engine.ships ?? []).find((s) => s && s.role === 'HQ' && (s.hqType === 'GARN_RING_CITADEL' || s.isGarnRing || s.factionId === 'GARN' || (s.faction as any) === 'GARN')) || (engine as any).getHQ?.();
-        const isHostPlanetForRing = Boolean(
-          garnHq && (garnHq.isGarnRing || garnHq.hqType === 'GARN_RING_CITADEL') &&
-          ((planet as any).hasHQ || (planet as any).isHomeworld || garnHq.capturedReferenceFrame?.id === planet.id)
-        );
-        if (isHostPlanetForRing) {
-          drawGarnPlanetaryRingHQ(ctx, garnHq, { ...planet, starCenter }, camViewport);
+      // Garn Planetary Ring HQ (renders once on its moored host homeworld)
+      if (garnRingHq) {
+        const systemPlanets = (sys.planets && sys.planets.length > 0)
+          ? sys.planets
+          : [
+              ...(sys.solarSystem?.rockyPlanets || []),
+              ...(sys.solarSystem?.gasGiants || []),
+            ];
+        for (const planet of systemPlanets) {
+          if (
+            (planet as any).hasHQ ||
+            (planet as any).isHomeworld ||
+            garnRingHq.capturedReferenceFrame?.id === planet.id
+          ) {
+            drawGarnPlanetaryRingHQ(ctx, garnRingHq, { ...planet, starCenter }, camViewport);
+          }
         }
       }
     }
-
-    // 2. Jump Gate Structure
-    const jg = engine.jumpGate;
-    const [jgX, jgY] = worldToScreen(jg.pos.x, jg.pos.y, width, height);
-    const jgR = Math.max(jg.radius * cam.zoom, 8);
-
-    ctx.save();
-    ctx.strokeStyle = '#78a0dc';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(jgX, jgY, jgR, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#3c64a0';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(jgX, jgY, Math.max(jgR * 0.45, 4), 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.fillStyle = '#6e8ca5';
-    ctx.font = '11px monospace';
-    ctx.textAlign = 'center';
-    const jgText = jg.shuttingDown
-      ? `JUMP GATE [300s SHUTDOWN: ${Math.round(jg.shutdownTimer)}s]`
-      : 'JUMP GATE [ACTIVE / SYMMETRIC]';
-    ctx.fillText(jgText, jgX, jgY + jgR + 14);
-    ctx.restore();
 
     // 3. Selective Sensor / Radar Ring Rendering (None / Single / Multi-Lobed Fleet Union)
     const activeSelectedUnits: ShipEntity[] = [];
     if (selectedShipIds && selectedShipIds.length > 0) {
       for (const id of selectedShipIds) {
-        const s = (engine.ships ?? []).find((ship) => ship && ship.id === id && ship.hullState !== 'DESTROYED');
-        if (s && !activeSelectedUnits.includes(s)) {
+        const s = engine.getShipById(id);
+        if (s && s.hullState !== 'DESTROYED' && !activeSelectedUnits.includes(s)) {
           activeSelectedUnits.push(s);
         }
       }
     } else if (selectedShipId) {
-      const s = (engine.ships ?? []).find((ship) => ship && ship.id === selectedShipId && ship.hullState !== 'DESTROYED');
-      if (s) {
+      const s = engine.getShipById(selectedShipId);
+      if (s && s.hullState !== 'DESTROYED') {
         activeSelectedUnits.push(s);
       }
     }
@@ -1014,8 +1046,8 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
     }
 
     // 3.5. Asteroid Field Deposits & HQ Docking Ring & Ore Transfer Range
-    const hqStation = (engine.ships ?? []).find((s) => s && s.role === 'HQ' && s.hullState !== 'DESTROYED');
-    if (hqStation) {
+    const hqStation = engine.getHQ();
+    if (hqStation && hqStation.hullState !== 'DESTROYED') {
       const [hx, hy] = worldToScreen(hqStation.pos.x, hqStation.pos.y, width, height);
       const isRing = Boolean(hqStation.isRingStructure || hqStation.hqType === 'GARN_RING_CITADEL' || hqStation.isGarnRing);
       const ringOuterKm = isRing ? (hqStation.ringOuterRadius || hqStation.radius || 1100) : 0;
@@ -1232,17 +1264,17 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
     const radarMult = (engine.radarMultiplier ?? engine.sensorRangeMult ?? 1.0);
     const passiveMult = (engine.passiveMultiplier ?? 1.0);
     const playerEmitters: { x: number; y: number; radarR: number; passiveR: number; systemId?: string }[] = [];
-    const hqEmitter = (engine.ships ?? []).find((s) => s && s.role === 'HQ' && s.hullState !== 'DESTROYED') || (engine as any).hq || (engine as any).getHQ?.();
+    const hqEmitter = engine.getHQ();
     let hqId: string | undefined;
-    if (hqEmitter) {
+    if (hqEmitter && hqEmitter.hullState !== 'DESTROYED') {
       hqId = hqEmitter.id;
       const { activeRadarR, passiveSensorR } = calculateEntitySensors(14000, {
         radarMultiplier: radarMult,
         passiveMultiplier: passiveMult,
       });
       playerEmitters.push({
-        x: hqEmitter.pos?.x ?? hqEmitter.x ?? 0,
-        y: hqEmitter.pos?.y ?? hqEmitter.y ?? 0,
+        x: hqEmitter.pos?.x ?? 0,
+        y: hqEmitter.pos?.y ?? 0,
         radarR: hqEmitter.radarRadius || activeRadarR,
         passiveR: hqEmitter.passiveRadius || passiveSensorR,
         systemId: hqEmitter.systemId,
@@ -1260,32 +1292,12 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           passiveMultiplier: passiveMult,
         });
         playerEmitters.push({
-          x: s.pos?.x ?? s.x ?? 0,
-          y: s.pos?.y ?? s.y ?? 0,
+          x: s.pos?.x ?? 0,
+          y: s.pos?.y ?? 0,
           radarR: s.radarRadius || activeRadarR,
           passiveR: s.passiveRadius || passiveSensorR,
           systemId: s.systemId,
         });
-      }
-    }
-    if (Array.isArray((engine as any).structures)) {
-      for (const st of (engine as any).structures) {
-        if (!st || st.hullState === 'DESTROYED') continue;
-        const isAllied = !st.faction || st.faction === 'PLAYER' || st.faction === 'FRIENDLY';
-        if (isAllied) {
-          const baseRadar = st.type === 'OUTPOST' || st.type === 'SENSOR_RELAY' ? 16000 : 8000;
-          const { activeRadarR, passiveSensorR } = calculateEntitySensors(baseRadar, {
-            radarMultiplier: radarMult,
-            passiveMultiplier: passiveMult,
-          });
-          playerEmitters.push({
-            x: st.pos?.x ?? st.x ?? 0,
-            y: st.pos?.y ?? st.y ?? 0,
-            radarR: st.radarRadius || activeRadarR,
-            passiveR: st.passiveRadius || passiveSensorR,
-            systemId: st.systemId,
-          });
-        }
       }
     }
 
@@ -1433,19 +1445,18 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
     }
     ctx.restore();
 
-    // 4. Ships & Vector Meshes
-    const friendlies = (engine.ships ?? []).filter((s) => s && s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED');
-    const missileLockRange = BASE_TACTICAL_RANGES.missileLockRangeKm * (engine.combatModifiers?.missileRangeMult ?? 1.0);
-    const sensorHorizonRange = BASE_TACTICAL_RANGES.sensorRangeKm * (engine.sensorRangeMult ?? engine.combatModifiers?.sensorRangeMult ?? 1.0);
-    const missileLockRangeSq = missileLockRange * missileLockRange;
-    const sensorHorizonRangeSq = sensorHorizonRange * sensorHorizonRange;
-
     // 4. Ships & Naval Combat Entities
+    const frameNowMs = Date.now();
+    let lazyFriendlies: ShipEntity[] | null = null;
+    const isMultiSelection = selectedShipIds.length > 1;
+    const selectedIdSet = selectedShipIds.length > 0 ? new Set(selectedShipIds) : null;
+    const designatedFlagship = isMultiSelection ? engine.getDesignatedFlagship() : null;
+
     // In Galactic Deep-Zoom Tier (Z <= 0.0005), suppress individual ship hulls to preserve 60 FPS,
     // rendering grouped high-level fleet markers with ship count indicators.
     if (cam.zoom <= 0.0005) {
       renderGalacticFleetMarkers(ctx, engine.ships, cam, width, height, worldToScreen, selectedShipIds);
-      renderGalacticJumpShips(ctx, engine.ships, cam, width, height, worldToScreen, Date.now(), selectedShipIds);
+      renderGalacticJumpShips(ctx, engine.ships, cam, width, height, worldToScreen, frameNowMs, selectedShipIds);
     } else {
     for (const ship of engine.ships) {
       if (!ship) continue;
@@ -1464,14 +1475,17 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       if (ship.faction === 'HOSTILE') {
         let vis = ship.visibilityState;
         if (!vis) {
+          if (!lazyFriendlies) {
+            lazyFriendlies = (engine.ships ?? []).filter((s) => s && s.faction === 'FRIENDLY' && s.hullState !== 'DESTROYED');
+          }
           let inRadar = false;
           let inPassive = false;
           const rR = BASE_TACTICAL_RANGES.radarRangeKm * (engine.sensorRangeMult ?? 1.0);
           const pR = BASE_TACTICAL_RANGES.passiveRangeKm * (engine.sensorRangeMult ?? 1.0);
           const rRSq = rR * rR;
           const pRSq = pR * pR;
-          for (let fIdx = 0, fLen = friendlies.length; fIdx < fLen; fIdx++) {
-            const f = friendlies[fIdx];
+          for (let fIdx = 0, fLen = lazyFriendlies.length; fIdx < fLen; fIdx++) {
+            const f = lazyFriendlies[fIdx];
             const dSq = distSq(f.pos, ship.pos);
             if (dSq <= rRSq) {
               inRadar = true;
@@ -1485,14 +1499,14 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           ship.visibilityState = vis;
         }
 
-        // 1. Beyond Passive Horizon (25,200 km) -> Completely hidden in deep fog of war
         if (vis === 'HIDDEN') {
           continue;
         }
 
-        // 2. Destroyed Wrecks
+        // Destroyed Wrecks (viewport-culled)
         if (ship.hullState === 'DESTROYED') {
-          if (vis !== 'RESOLVED') continue; // Hidden unless within active radar resolution
+          if (vis !== 'RESOLVED') continue;
+          if (sx < -40 || sx > width + 40 || sy < -40 || sy > height + 40) continue;
           ctx.strokeStyle = '#4b5055';
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -1509,19 +1523,16 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           continue;
         }
 
-        // 3. Inside Passive Sensor Horizon (25,200 km) but outside Active Radar (8,400 km):
-        // Suppress drawing the ship's vector hull geometry, name string, and health/shield bars.
-        // Render a distinct tactical sensor blip at the target's world position:
-        // Glowing amber/orange radar echo (#ff9900 or #ff7700) with diamond or circular pip,
-        // 1px dashed ring pulsing slightly (radius ~10px to 18px), and monospace [CONTACT - UNRESOLVED BLIP].
+        // Inside Passive Sensor Horizon but outside Active Radar (viewport-culled)
         if (vis === 'BLIP_ONLY') {
+          if (sx < -50 || sx > width + 50 || sy < -50 || sy > height + 50) continue;
           renderFogOfWarContactBlip(
             ctx,
             sx,
             sy,
             ship.rcsWeight || resolveRCSWeight(ship),
             ship.heading,
-            Date.now()
+            frameNowMs
           );
           continue;
         }
@@ -1700,6 +1711,27 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       // Standalone Garn Ring or System Overview contact retains tactical presence.
       const isGarnRingEntity = Boolean(ship.isGarnRing || ship.hqType === 'GARN_RING_CITADEL');
       const isMooredRing = Boolean(isGarnRingEntity && ship.isMoored && cam.zoom > 0.0015);
+      const isSelected = selectedIdSet ? selectedIdSet.has(ship.id) : ship.id === selectedShipId;
+      const isMulti = isMultiSelection;
+      const isFlagship = isMulti && designatedFlagship?.id === ship.id;
+
+      // Viewport frustum culling for off-screen ships without active cross-viewport beams/tethers
+      const maxWorldOverlayR =
+        (isGarnRingEntity ? (ship.ringOuterRadius || ship.radius || 1100) : 0) +
+        ((ship.combatStance === 'DEFENSIVE' || isSelected) ? (ship.pdplaRange || 65) : 0) +
+        (ship.role === 'REPAIR_BAY' ? 260 : (ship.role === 'COLLIER' || ship.role === 'TANKER' || ship.role === 'REPAIR') ? 200 : 0);
+      const maxCullMargin = Math.max(r * 3.2 + 60, maxWorldOverlayR * cam.zoom + 60, 100);
+      if (
+        !(isSelected && isMulti) &&
+        !ship.pdplaActiveBeamTarget &&
+        !ship.offensiveLaserActive &&
+        !ship.offensiveGraserActive &&
+        !(ship.role === 'BUILDER' && ship.targetStructurePos) &&
+        !(ship.supportActiveTargets && ship.supportActiveTargets.length > 0) &&
+        (sx + maxCullMargin < 0 || sx - maxCullMargin > width || sy + maxCullMargin < 0 || sy - maxCullMargin > height)
+      ) {
+        continue;
+      }
 
       // Procedural Vector Ship Renderers or Macro Tactical Contact Reticles
       if (!isMooredRing) {
@@ -1779,14 +1811,14 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
         if (ship.isUnderConstruction) {
           ctx.globalAlpha = Math.max(0.15, Math.min(1.0, ship.constructionOpacity ?? 0.15));
         }
-        renderProceduralShip(ctx, ship, r, Date.now());
+        renderProceduralShip(ctx, ship, r, frameNowMs);
         ctx.restore();
 
         // Holographic Blueprint Scan Overlay & Fabrication Ring
         if (ship.isUnderConstruction) {
           ctx.save();
           const scanR = Math.max(r * 2.2, 22);
-          const rotScan = Date.now() * 0.002;
+          const rotScan = frameNowMs * 0.002;
           ctx.strokeStyle = '#38bdf8';
           ctx.lineWidth = 1.2;
           ctx.setLineDash([4, 4]);
@@ -1834,14 +1866,6 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       } // End of if (!isMooredRing)
 
       // Multi-Ship & Single-Ship Selection Reticle System
-      const isSelected = selectedShipIds.length > 0
-        ? selectedShipIds.includes(ship.id)
-        : ship.id === selectedShipId;
-
-      const isMulti = selectedShipIds.length > 1;
-      const designatedFlagship = isMulti ? engine.getDesignatedFlagship() : null;
-      const isFlagship = isMulti && designatedFlagship?.id === ship.id;
-
       if (isSelected) {
         ctx.save();
         const reticleRadius = Math.max(r * 2.3, 16);
@@ -2293,9 +2317,9 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
         // Active Replenishment Tethers to nearby friendly hulls within 200px field
         const supportTargets = ship.supportActiveTargets ?? [];
         if (supportTargets.length > 0) {
-          const tetherPulse = (Date.now() % 1000) / 1000;
+          const tetherPulse = (frameNowMs % 1000) / 1000;
           for (const targetId of supportTargets) {
-            const recipient = (engine.ships ?? []).find((s) => s && s.id === targetId);
+            const recipient = engine.getShipById(targetId);
             if (recipient && recipient.hullState !== 'DESTROYED') {
               const [rx, ry] = worldToScreen(recipient.pos.x, recipient.pos.y, width, height);
 
@@ -2710,12 +2734,9 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
         ctx.fillStyle = colorPrimary;
         ctx.strokeStyle = colorGlow;
         ctx.lineWidth = Math.max(0.8, 1.2 * cam.zoom);
-        ctx.shadowColor = colorGlow;
-        ctx.shadowBlur = Math.max(2, 4 * cam.zoom);
 
         ctx.beginPath();
         if (scrapUnits === 3) {
-          // Heavy Hull Section (Hexagonal broken superstructure)
           ctx.moveTo(-r * 1.2, -r * 0.5);
           ctx.lineTo(-r * 0.4, -r * 1.1);
           ctx.lineTo(r * 0.9, -r * 0.7);
@@ -2723,13 +2744,11 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           ctx.lineTo(r * 0.2, r * 1.2);
           ctx.lineTo(-r * 1.0, r * 0.8);
         } else if (scrapUnits === 2) {
-          // Medium Armor Plate (Bent quadrilateral)
           ctx.moveTo(-r * 1.0, -r * 0.7);
           ctx.lineTo(r * 0.8, -r * 0.9);
           ctx.lineTo(r * 1.1, r * 0.6);
           ctx.lineTo(-r * 0.6, r * 1.0);
         } else {
-          // Light Shard (Triangular fragment)
           ctx.moveTo(-r * 0.9, -r * 0.7);
           ctx.lineTo(r * 1.0, -r * 0.2);
           ctx.lineTo(-r * 0.3, r * 0.9);
@@ -2753,7 +2772,6 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           ctx.font = 'bold 8px monospace';
           ctx.textAlign = 'center';
           ctx.fillStyle = colorPrimary;
-          ctx.shadowBlur = 0;
           ctx.fillText(`[${scrap.size} SCRAP • ${scrapUnits}U]`, sx, sy - r - 4);
           ctx.font = '7px monospace';
           ctx.fillStyle = '#94a3b8';
@@ -2763,41 +2781,29 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       ctx.restore();
     }
 
-    // 5. STRUCT OF ARRAYS (SOA) BATCHED ORDNANCE RENDER PASS
-    // Zero-allocation batched draw calls for 10,000+ active missiles & CMs
-    if (engine.ordnanceSOA && (engine.ordnanceSOA.missiles.activeCount > 0 || engine.ordnanceSOA.cms.activeCount > 0)) {
-      renderOrdnanceBatched(
-        ctx,
-        engine.ordnanceSOA.missiles,
-        engine.ordnanceSOA.cms,
-        {
-          x: cam.x,
-          y: cam.y,
-          zoom: cam.zoom,
-          viewportWidth: width,
-          viewportHeight: height,
-        }
-      );
-    }
-
-    // 5b. Legacy Object-Oriented Missiles (if any remain)
+    // 5. Active Ballistic & Guided Missiles (O(1) target lookup, frustum-culled, zero-allocation trail scratch)
     if (cam.zoom > 0.0005 && Array.isArray(engine.missiles)) {
+      const missileNowMs = Date.now();
+      const currentTick = engine.tickCount;
+      const omega = 0.25;
+
       for (const m of engine.missiles) {
-        if (!m) continue;
-        if (m.visibilityTier === 'NONE') continue;
-        const target = (engine.ships ?? []).find((s) => s && s.id === m.targetId);
+        if (!m || m.visibilityTier === 'NONE') continue;
+        const target = engine.getShipById(m.targetId);
         if (!target && !m.isSpoofed && m.status !== 'SPOOFED' && m.status !== 'OVERFLIGHT' && !m.fuelExhausted) continue;
 
+        const rPos = m.isSpoofed || m.status === 'SPOOFED' || m.status === 'OVERFLIGHT' || m.fuelExhausted || !target
+          ? m.pos
+          : engine.getMissileRenderPos(m, target);
+        const [baseSpX, baseSpY] = worldToScreen(rPos.x, rPos.y, width, height);
+
+        // Fast viewport frustum culling (accounts for trail & jink displacement)
+        if (baseSpX < -160 || baseSpX > width + 160 || baseSpY < -160 || baseSpY > height + 160) continue;
+
         // --- 1. COSMETIC SINE-WAVE JINKING PARAMETERS ---
-        // Extract numeric missile ID for static phase offset: phi = (missile.id * 137.5) % Math.PI
-        const numId = parseInt(String(m.id || '1').replace(/\D/g, '') || '1', 10);
+        const numId = extractNumericId(m.id);
         const phi = (numId * 137.5) % Math.PI;
 
-        // Angular frequency: rapid weave (omega = 0.25 rad/tick)
-        const omega = 0.25;
-        const currentTick = engine.tickCount;
-
-        // Amplitude: Light Missiles = 6px; Medium Missiles = 10px; Heavy/Dreadnought Missiles = 16px
         let amplitude = 10;
         if (m.missileClass === 'LIGHT') {
           amplitude = 6;
@@ -2809,87 +2815,66 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           amplitude = 6;
         }
 
-        // Calculate normal vector (-vy, vx) normalized
         const heading = m.heading ?? (target ? Math.atan2(target.pos.y - m.pos.y, target.pos.x - m.pos.x) : 0);
         const vx = Math.cos(heading);
         const vy = Math.sin(heading);
         const nx = -vy;
         const ny = vx;
 
-        // Cosmetic displacement for the warhead head: scale by (Amplitude * sin(currentTick * omega + phi))
         const headWave = Math.sin(currentTick * omega + phi);
-        const headDispX = nx * (amplitude * headWave);
-        const headDispY = ny * (amplitude * headWave);
+        const spX = baseSpX + nx * (amplitude * headWave);
+        const spY = baseSpY + ny * (amplitude * headWave);
 
-        const rPos = m.isSpoofed || m.status === 'SPOOFED' || m.status === 'OVERFLIGHT' || m.fuelExhausted || !target
-          ? m.pos
-          : engine.getMissileRenderPos(m, target);
-        const [baseSpX, baseSpY] = worldToScreen(rPos.x, rPos.y, width, height);
-        const spX = baseSpX + headDispX;
-        const spY = baseSpY + headDispY;
-
-        // --- 2. BALLISTIC EXHAUST TRAILS (DISPLACED CORKSCREW PATH) ---
-        const mTrail = m.trail ?? [];
-        if (mTrail.length >= 1) {
+        // --- 2. BALLISTIC EXHAUST TRAILS (ZERO-ALLOCATION SCRATCH BUFFER) ---
+        const mTrail = m.trail;
+        if (mTrail && mTrail.length >= 1) {
           ctx.save();
-          const displacedTrail: { x: number; y: number; factor: number }[] = [];
-          for (let i = 0; i < mTrail.length; i++) {
+          const trailCap = Math.min(mTrail.length, MAX_SCRATCH_TRAIL - 1);
+          let tCount = 0;
+          for (let i = mTrail.length - trailCap; i < mTrail.length; i++) {
             const p = mTrail[i];
             if (!p) continue;
             const [pBaseX, pBaseY] = worldToScreen(p.x, p.y, width, height);
             const ticksBack = mTrail.length - i;
-            const trailTick = currentTick - ticksBack;
-            const trailWave = Math.sin(trailTick * omega + phi);
-            const ptScreenX = pBaseX + nx * (amplitude * trailWave);
-            const ptScreenY = pBaseY + ny * (amplitude * trailWave);
-            displacedTrail.push({
-              x: ptScreenX,
-              y: ptScreenY,
-              factor: (i + 1) / (mTrail.length + 1),
-            });
+            const trailWave = Math.sin((currentTick - ticksBack) * omega + phi);
+            SCRATCH_TRAIL_X[tCount] = pBaseX + nx * (amplitude * trailWave);
+            SCRATCH_TRAIL_Y[tCount] = pBaseY + ny * (amplitude * trailWave);
+            tCount++;
           }
-          // Final segment connects smoothly to displaced warhead position
-          displacedTrail.push({
-            x: spX,
-            y: spY,
-            factor: 1.0,
-          });
+          SCRATCH_TRAIL_X[tCount] = spX;
+          SCRATCH_TRAIL_Y[tCount] = spY;
+          tCount++;
 
-          for (let i = 0; i < displacedTrail.length - 1; i++) {
-            const p1 = displacedTrail[i];
-            const p2 = displacedTrail[i + 1];
-            const factor = p2.factor;
+          const denom = tCount;
+          for (let i = 0; i < tCount - 1; i++) {
+            const factor = (i + 2) / denom;
 
             if (m.fuelExhausted) {
-              // Unpowered coast: faint, smoky residual exhaust trail
               ctx.strokeStyle = `rgba(148, 163, 184, ${0.12 + 0.35 * factor})`;
               ctx.lineWidth = 1;
               ctx.setLineDash([2, 3]);
             } else if (m.status === 'SPOOFED' || m.isSpoofed) {
-              // Flickering, faded amber trail along deflected runaway trajectory
-              const flicker = (0.25 + 0.35 * Math.sin(Date.now() * 0.04 + i * 1.5)) * factor;
+              const flicker = (0.25 + 0.35 * Math.sin(missileNowMs * 0.04 + i * 1.5)) * factor;
               ctx.strokeStyle = `rgba(245, 158, 11, ${flicker})`;
               ctx.lineWidth = 1.5;
               ctx.setLineDash([3, 3]);
             } else if (m.status === 'OVERFLIGHT') {
-              // High-speed ballistic overflight streak past target
               ctx.strokeStyle = `rgba(56, 189, 248, ${0.25 + 0.65 * factor})`;
               ctx.lineWidth = 1.5;
               ctx.setLineDash([4, 2]);
             } else {
               if (m.faction === 'FRIENDLY') {
                 ctx.strokeStyle = `rgba(147, 197, 253, ${0.25 + 0.75 * factor})`;
-                ctx.lineWidth = factor > 0.5 ? 2 : 1;
               } else {
                 ctx.strokeStyle = `rgba(239, 68, 68, ${0.25 + 0.75 * factor})`;
-                ctx.lineWidth = factor > 0.5 ? 2 : 1;
               }
+              ctx.lineWidth = factor > 0.5 ? 2 : 1;
               ctx.setLineDash([]);
             }
 
             ctx.beginPath();
-            ctx.moveTo(p1.x, p1.y);
-            ctx.lineTo(p2.x, p2.y);
+            ctx.moveTo(SCRATCH_TRAIL_X[i], SCRATCH_TRAIL_Y[i]);
+            ctx.lineTo(SCRATCH_TRAIL_X[i + 1], SCRATCH_TRAIL_Y[i + 1]);
             ctx.stroke();
           }
           ctx.restore();
@@ -2924,11 +2909,8 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
 
         // --- 4. MISSILE WARHEAD HEAD & HUD TELEMETRY BADGES ---
         if (m.fuelExhausted) {
-          // Engine flamed out, tracking lost: blinking amber/red alert beacon
-          const isBlink = Math.floor(Date.now() / 90) % 2 === 0;
+          const isBlink = Math.floor(missileNowMs / 90) % 2 === 0;
           ctx.fillStyle = isBlink ? '#ef4444' : '#f97316';
-          ctx.shadowColor = '#ef4444';
-          ctx.shadowBlur = isBlink ? 8 : 2;
           ctx.beginPath();
           ctx.arc(spX, spY, 2.8, 0, Math.PI * 2);
           ctx.fill();
@@ -2942,11 +2924,8 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
             spY - 6
           );
         } else if (m.status === 'SPOOFED' || m.isSpoofed) {
-          // E-War Spoofed Runaway Flight: Amber strobe & runaway deflection countdown
-          const isBlink = Math.floor(Date.now() / 75) % 2 === 0;
+          const isBlink = Math.floor(missileNowMs / 75) % 2 === 0;
           ctx.fillStyle = isBlink ? '#f59e0b' : 'rgba(245, 158, 11, 0.35)';
-          ctx.shadowColor = '#d97706';
-          ctx.shadowBlur = isBlink ? 8 : 1;
           ctx.beginPath();
           ctx.arc(spX, spY, 2.5, 0, Math.PI * 2);
           ctx.fill();
@@ -2960,11 +2939,8 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
             spY - 6
           );
         } else if (m.status === 'OVERFLIGHT') {
-          // Ballistic Overflight: Cyan strobe & 1.5s countdown to safe kinetic self-destruct
-          const isBlink = Math.floor(Date.now() / 80) % 2 === 0;
+          const isBlink = Math.floor(missileNowMs / 80) % 2 === 0;
           ctx.fillStyle = isBlink ? '#38bdf8' : '#0284c7';
-          ctx.shadowColor = '#38bdf8';
-          ctx.shadowBlur = 6;
           ctx.beginPath();
           ctx.arc(spX, spY, 2.8, 0, Math.PI * 2);
           ctx.fill();
@@ -2978,16 +2954,17 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
             spY - 6
           );
         } else {
-          // Active tracking warhead
           const isFriendly = m.faction === 'FRIENDLY';
+          ctx.fillStyle = isFriendly ? 'rgba(96, 165, 250, 0.32)' : 'rgba(220, 38, 38, 0.32)';
+          ctx.beginPath();
+          ctx.arc(spX, spY, 5.2, 0, Math.PI * 2);
+          ctx.fill();
+
           ctx.fillStyle = isFriendly ? '#93c5fd' : '#ef4444';
-          ctx.shadowColor = isFriendly ? '#60a5fa' : '#dc2626';
-          ctx.shadowBlur = 7;
           ctx.beginPath();
           ctx.arc(spX, spY, 3, 0, Math.PI * 2);
           ctx.fill();
 
-          // Fuel percentage telemetry when zoomed in
           if (cam.zoom > 1.2 && m.maxPoweredDistance > 0) {
             const fuelPct = Math.max(0, Math.round((1 - m.distanceTraveled / m.maxPoweredDistance) * 100));
             ctx.font = '7px monospace';
@@ -2999,70 +2976,75 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       }
     }
 
-    // 6. Counter-Missiles
-    if (Array.isArray(engine.counterMissiles)) {
-      for (const cm of engine.counterMissiles) {
+    // 6. Counter-Missiles (Batched single draw call + frustum-culled)
+    if (Array.isArray(engine.counterMissiles) && engine.counterMissiles.length > 0) {
+      ctx.save();
+      ctx.fillStyle = '#96ffc8';
+      ctx.beginPath();
+      for (let i = 0; i < engine.counterMissiles.length; i++) {
+        const cm = engine.counterMissiles[i];
         if (!cm) continue;
         const [cmX, cmY] = worldToScreen(cm.pos.x, cm.pos.y, width, height);
-        ctx.save();
-        ctx.fillStyle = '#96ffc8';
-        ctx.shadowColor = '#50dc8c';
-        ctx.shadowBlur = 4;
-        ctx.beginPath();
+        if (cmX < -20 || cmX > width + 20 || cmY < -20 || cmY > height + 20) continue;
+        ctx.moveTo(cmX + 2.5, cmY);
         ctx.arc(cmX, cmY, 2.5, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 7. Space Detonations (Viewport-culled)
+    if (Array.isArray(engine.detonations)) {
+      for (const det of engine.detonations) {
+        const [dx, dy] = worldToScreen(det.pos.x, det.pos.y, width, height);
+        const progress = Math.min(det.timer / det.duration, 1.0);
+        const curRadius = det.maxRadius * (0.15 + 0.85 * Math.sin(progress * Math.PI * 0.5)) * cam.zoom;
+        if (
+          dx + curRadius + 60 < 0 ||
+          dx - curRadius - 60 > width ||
+          dy + curRadius + 60 < 0 ||
+          dy - curRadius - 60 > height
+        ) {
+          continue;
+        }
+        const alpha = Math.max((1.0 - progress) * 0.85, 0);
+
+        const isBurnout = det.type === 'FUEL_EXHAUSTION';
+        const ringColor = isBurnout ? `rgba(249, 115, 22, ${alpha})` : `rgba(251, 191, 36, ${alpha})`;
+        const coreColor = isBurnout ? `rgba(254, 215, 170, ${alpha * 0.55})` : `rgba(255, 240, 180, ${alpha * 0.45})`;
+
+        ctx.save();
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(dx, dy, Math.max(curRadius, 1), 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = isBurnout ? `rgba(239, 68, 68, ${alpha * 0.6})` : `rgba(245, 158, 11, ${alpha * 0.5})`;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(dx, dy, Math.max(curRadius * 0.65, 1), 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = coreColor;
+        ctx.beginPath();
+        ctx.arc(dx, dy, Math.max(curRadius * 0.3, 1), 0, Math.PI * 2);
         ctx.fill();
+
+        if (progress < 0.65) {
+          ctx.fillStyle = isBurnout ? `rgba(251, 146, 60, ${alpha})` : `rgba(251, 191, 36, ${alpha})`;
+          ctx.font = 'bold 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(det.label || (isBurnout ? '[FUEL EXHAUSTION DETONATION]' : '[SPACE DETONATION]'), dx, dy - curRadius - 4);
+        }
         ctx.restore();
       }
     }
 
-    // 7. Space Detonations (Harmless E-War & Kinetic Dispersals in empty space)
-    if (Array.isArray(engine.detonations)) {
-      for (const det of engine.detonations) {
-      const [dx, dy] = worldToScreen(det.pos.x, det.pos.y, width, height);
-      const progress = Math.min(det.timer / det.duration, 1.0);
-      const curRadius = det.maxRadius * (0.15 + 0.85 * Math.sin(progress * Math.PI * 0.5)) * cam.zoom;
-      const alpha = Math.max((1.0 - progress) * 0.85, 0);
-
-      const isBurnout = det.type === 'FUEL_EXHAUSTION';
-      const ringColor = isBurnout ? `rgba(249, 115, 22, ${alpha})` : `rgba(251, 191, 36, ${alpha})`;
-      const coreColor = isBurnout ? `rgba(254, 215, 170, ${alpha * 0.55})` : `rgba(255, 240, 180, ${alpha * 0.45})`;
-
-      ctx.save();
-      // Outer expanding shockwave ring
-      ctx.strokeStyle = ringColor;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(dx, dy, Math.max(curRadius, 1), 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Secondary shock ring
-      ctx.strokeStyle = isBurnout ? `rgba(239, 68, 68, ${alpha * 0.6})` : `rgba(245, 158, 11, ${alpha * 0.5})`;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.arc(dx, dy, Math.max(curRadius * 0.65, 1), 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Core flash
-      ctx.fillStyle = coreColor;
-      ctx.beginPath();
-      ctx.arc(dx, dy, Math.max(curRadius * 0.3, 1), 0, Math.PI * 2);
-      ctx.fill();
-
-      // HUD telemetry badge
-      if (progress < 0.65) {
-        ctx.fillStyle = isBurnout ? `rgba(251, 146, 60, ${alpha})` : `rgba(251, 191, 36, ${alpha})`;
-        ctx.font = 'bold 8px monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText(det.label || (isBurnout ? '[FUEL EXHAUSTION DETONATION]' : '[SPACE DETONATION]'), dx, dy - curRadius - 4);
-      }
-      ctx.restore();
-    }
-    }
-
     // 8. JUMP TARGETING HUD & HYDROGEN ESTIMATOR (Interactive Cursor Overlay)
     if (jumpModeActive && selectedShipId) {
-      const ship = (engine.ships ?? []).find((s) => s && s.id === selectedShipId);
+      const ship = engine.getShipById(selectedShipId);
       if (ship && ship.hullState === 'OPERATIONAL' && !ship.isStationary) {
         const mouseScreen = mouseScreenRef.current;
         const worldMouse = mouseWorldRef.current;
@@ -3600,10 +3582,7 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       }
 
       const worldMouse = screenToWorld(mouseScreen.x, mouseScreen.y, rect.width, rect.height);
-      const targetList = [...(engine.ships ?? []), ...((engine as any).structures ?? [])].filter(
-        (s) => s && s.visibilityTier !== 'NONE'
-      );
-      const uniqueTargets = Array.from(new Map(targetList.filter(Boolean).map((s) => [s.id, s])).values()) as ShipEntity[];
+      const uniqueTargets = (engine.ships ?? []).filter((s) => s && s.visibilityTier !== 'NONE');
       const clickedRight = raycastSelectShip(worldMouse, uniqueTargets, cameraRef.current.zoom, { minScreenTolerancePx: 24 });
       if (clickedRight?.isUnderConstruction) {
         e.preventDefault();
@@ -3621,7 +3600,7 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       }
       if (selectedShipId) {
         e.preventDefault();
-        const ship = (engine.ships ?? []).find((s) => s && s.id === selectedShipId);
+        const ship = engine.getShipById(selectedShipId);
         if (ship?.isUnderConstruction) {
           engine.cancelScaffold(ship.id);
           onSelectShip('');
@@ -3687,7 +3666,7 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
           return;
         }
         if (selectedShipId) {
-          const ship = (engine.ships ?? []).find((s) => s && s.id === selectedShipId);
+          const ship = engine.getShipById(selectedShipId);
           if (ship && ship.faction === 'FRIENDLY') {
             engine.setSplineOrder(ship.id, worldMouse);
             onMoveModeHandled?.();
@@ -3697,11 +3676,7 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
       }
 
       // Centralized Raycasting with explicit entity selection radius and screen-space cushion
-      const targetList = [...(engine.ships ?? []), ...((engine as any).structures ?? [])].filter(
-        (s) => s && s.visibilityTier !== 'NONE'
-      );
-      // Deduplicate targets by id
-      const uniqueTargets = Array.from(new Map(targetList.filter(Boolean).map((s) => [s.id, s])).values()) as ShipEntity[];
+      const uniqueTargets = (engine.ships ?? []).filter((s) => s && s.visibilityTier !== 'NONE');
       const clicked = raycastSelectShip(
         worldMouse,
         uniqueTargets,
@@ -3862,23 +3837,6 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
     isDraggingRef.current = false;
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDraggingRef.current) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    
-    // Calculate movement in world space
-    const dx = (e.clientX - dragAnchorRef.current.x) / cameraRef.current.zoom;
-    const dy = (e.clientY - dragAnchorRef.current.y) / cameraRef.current.zoom;
-
-    // Use dynamic bounds
-    const bounds = getGalacticCameraBounds((engine as any).systems);
-    
-    cameraRef.current.x = Math.max(bounds.minX, Math.min(bounds.maxX, cameraRef.current.x - dx));
-    cameraRef.current.y = Math.max(bounds.minY, Math.min(bounds.maxY, cameraRef.current.y - dy));
-
-    dragAnchorRef.current = { x: e.clientX, y: e.clientY };
-  };
 
   const getGalacticCameraBounds = (systems: any[] = []): { minX: number; maxX: number; minY: number; maxY: number } => {
     const fallbackRadius = 2500000;

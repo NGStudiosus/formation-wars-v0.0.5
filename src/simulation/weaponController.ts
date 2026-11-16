@@ -3,7 +3,8 @@ import { SHIP_ARMAMENTS, getShipArmament, getShipClassKey } from './shipPrototyp
 import { computeSplineTangents } from './hermite';
 import { DEFAULT_MISSILE_SPEED } from './systemConstants';
 import { BASE_TACTICAL_RANGES } from './sensorController';
-import type { OrdnanceBridge } from './ordnanceBridge';
+import { getFactionDoctrine } from './factions/factionRegistry';
+import { hasConfirmedAlliedRadarLock } from './targetingSystem';
 
 export interface CombatModifiers {
   missileReloadMultiplier: number;
@@ -24,8 +25,8 @@ export interface CombatModifiers {
 export interface WeaponContext {
   missiles: MissileEntity[];
   ships?: ShipEntity[];
-  ordnanceBridge?: OrdnanceBridge;
   combatModifiers: CombatModifiers;
+  completedTechNodes?: Set<string>;
   addLog: (
     category: string,
     message: string,
@@ -42,18 +43,81 @@ export const VEC_A: Vec2D = { x: 0, y: 0 };
 export const VEC_B: Vec2D = { x: 0, y: 0 };
 const VEC_ORIGIN: Vec2D = { x: 0, y: 0 };
 
-function getMissileClass(role: string): MissileClass {
-  if (role === 'FRIGATE' || role === 'DESTROYER') return 'LIGHT';
-  if (role === 'LIGHT_CRUISER' || role === 'CRUISER' || role === 'HEAVY_CRUISER') return 'MEDIUM';
-  if (role === 'BATTLECRUISER' || role === 'BATTLESHIP' || role === 'DREADNOUGHT' || role === 'HQ') return 'HEAVY';
-  return 'MEDIUM';
+function resolveMissileClass(ship: ShipEntity, specKey: string): MissileClass {
+  if (ship.warheadClass) return ship.warheadClass;
+  const role = ship.role;
+  if (role === 'FRIGATE' || role === 'DESTROYER' || specKey === 'FG' || specKey === 'DD') {
+    return 'LIGHT';
+  }
+  if (role === 'HQ' && ship.hqType === 'YESTIRI_CITY_SHIP') {
+    return 'MEDIUM';
+  }
+  if (
+    role === 'LIGHT_CRUISER' ||
+    role === 'CRUISER' ||
+    role === 'HEAVY_CRUISER' ||
+    role === 'LIAAL_LIGHT' ||
+    role === 'LIAAL_MEDIUM' ||
+    role === 'MISSILE_BATTERY' ||
+    specKey === 'CL' ||
+    specKey === 'CR' ||
+    specKey === 'CH' ||
+    specKey === 'L-WS' ||
+    specKey === 'M-WS'
+  ) {
+    return 'MEDIUM';
+  }
+  return 'HEAVY';
+}
+
+function resolveWarheadBaseDamage(missileClass: MissileClass, isPirate: boolean): number {
+  if (isPirate) return 65.0;
+  if (missileClass === 'LIGHT') return 140.0;
+  if (missileClass === 'MEDIUM') return 180.0;
+  return 240.0;
+}
+
+function isGarnLightToCruiser(ship: ShipEntity, effFaction: string, specKey: string): boolean {
+  if (effFaction !== 'GARN') return false;
+  return (
+    specKey === 'FG' ||
+    specKey === 'DD' ||
+    specKey === 'CR' ||
+    ship.role === 'FRIGATE' ||
+    ship.role === 'DESTROYER' ||
+    ship.role === 'CRUISER'
+  );
+}
+
+function isYestiriApexCapital(ship: ShipEntity, effFaction: string, specKey: string): boolean {
+  if (effFaction !== 'YESTIRI' || ship.role === 'HQ') return false;
+  return (
+    specKey === 'BB' ||
+    specKey === 'DN' ||
+    specKey === 'CS' ||
+    ship.role === 'BATTLESHIP' ||
+    ship.role === 'DREADNOUGHT' ||
+    ship.role === 'CITY_SHIP'
+  );
+}
+
+export function isGarnArtilleryPlatformUnlocked(ship: ShipEntity, completedNodes?: Set<string>): boolean {
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const isGarnTheaterDefense =
+    Boolean(ship.isGarnLongRange) ||
+    (ship.role as string) === 'GARN_MISSILE_POD' ||
+    ship.structureType === 'GARN_MISSILE_POD' ||
+    (effFaction === 'GARN' && ship.role === 'HQ');
+  if (!isGarnTheaterDefense) return false;
+  if (ship.faction === 'FRIENDLY') {
+    return Boolean(completedNodes && (completedNodes.has('mil-t5-torpedo') || completedNodes.has('mil-t5')));
+  }
+  return Boolean((ship as any).artilleryUnlocked);
 }
 
 /**
  * 1. ZERO-ALLOCATION SALVO FIRING PIPELINE
  * Discharges Port Broadsides, Starboard Broadsides, and Bow Tubes.
- * Evaluates squared distance directly without Math.sqrt().
- * Monomorphic indexed iteration over tube arrays.
  */
 export function fireMissiles(
   ship: ShipEntity,
@@ -71,16 +135,28 @@ export function fireMissiles(
     return;
   }
 
-  // Target validity checks
+  // Target validity & intra-system isolation checks
   const isTargetAlive = target.hullState !== 'DESTROYED' && (target.hullHp > 0 || (target.hull ?? 1) > 0);
   if (!isTargetAlive || ship.missiles <= 0) return;
+  if (ship.systemId && target.systemId && ship.systemId !== target.systemId) return;
 
-  // Range validation: squared Euclidean distance check (D^2 <= R^2)
-  const isGarnRing = Boolean(ship.isGarnRing || (ship.role === 'HQ' && (ship.factionId === 'GARN' || (ship.faction as any) === 'GARN')));
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const fMods = getFactionDoctrine(effFaction).modifiers;
+  const isGarnRing = Boolean(ship.isGarnRing || (ship.role === 'HQ' && effFaction === 'GARN'));
   const ringRadius = isGarnRing ? (ship.radius || 700) : 0;
 
   const modifiers: Partial<CombatModifiers> = state.combatModifiers || {};
-  const effectiveMissileRange = BASE_TACTICAL_RANGES.missileLockRangeKm * (modifiers.missileRangeMult ?? 1.0);
+  const baseShipMissileRange = Math.max(
+    BASE_TACTICAL_RANGES.missileLockRangeKm,
+    ship.missileRange || 0
+  );
+  const localMissileRange =
+    baseShipMissileRange *
+    fMods.missileRangeMult *
+    (ship.faction === 'FRIENDLY' ? (modifiers.missileRangeMult ?? 1.0) : 1.0);
+
+  const garnArtilleryUnlocked = isGarnArtilleryPlatformUnlocked(ship, state.completedTechNodes);
+  const effectiveMissileRange = garnArtilleryUnlocked ? 999999999 : localMissileRange;
 
   const targetDx = target.pos.x - ship.pos.x;
   const targetDy = target.pos.y - ship.pos.y;
@@ -88,6 +164,13 @@ export function fireMissiles(
   const effectiveTargetDist = Math.max(0, targetDist - ringRadius);
   if (effectiveTargetDist > effectiveMissileRange) {
     return;
+  }
+
+  const isArtilleryShot = garnArtilleryUnlocked && effectiveTargetDist > localMissileRange;
+  if (isArtilleryShot) {
+    if (!hasConfirmedAlliedRadarLock(ship, target, state.ships || [])) {
+      return;
+    }
   }
 
   const availableMissiles = Math.floor(ship.missiles);
@@ -104,40 +187,45 @@ export function fireMissiles(
   // 1. Fire Port Broadsides (-Math.PI / 2)
   const portToFire = Math.min(portTubes, firingBudget);
   if (portToFire > 0) {
-    spawnBroadsideMissiles(ship, target, portToFire, -Math.PI / 2, state);
+    spawnBroadsideMissiles(ship, target, portToFire, -Math.PI / 2, state, isArtilleryShot, effectiveTargetDist, localMissileRange);
     firingBudget -= portToFire;
   }
 
   // 2. Fire Starboard Broadsides (+Math.PI / 2)
   const stbdToFire = Math.min(stbdTubes, firingBudget);
   if (stbdToFire > 0) {
-    spawnBroadsideMissiles(ship, target, stbdToFire, Math.PI / 2, state);
+    spawnBroadsideMissiles(ship, target, stbdToFire, Math.PI / 2, state, isArtilleryShot, effectiveTargetDist, localMissileRange);
     firingBudget -= stbdToFire;
   }
 
-  // 3. Fire Bow Tubes (DD, CH, BC, BB, DN)
+  // 3. Fire Bow Tubes (DD, CH, BC, BB, DN, Pods)
   if (bowTubes > 0 && firingBudget > 0) {
     const bowToFire = Math.min(bowTubes, firingBudget);
-    spawnBowMissiles(ship, target, bowToFire, state);
+    spawnBowMissiles(ship, target, bowToFire, state, isArtilleryShot, effectiveTargetDist, localMissileRange);
     firingBudget -= bowToFire;
   }
 
   const actuallyFired = initialBudget - firingBudget;
   ship.missiles = Math.max(0, ship.missiles - actuallyFired);
 
-  // Reset reload timer using ship prototype baseline and research modifiers
-  const baseTicks = ship.baseSalvoCooldownTicks || 54;
-  const reloadMult = ship.faction === 'FRIENDLY'
+  // Reset reload timer using ship prototype baseline, research modifiers, and Garn -25% escort/cruiser ROF penalty
+  const baseTicks = ship.baseSalvoCooldownTicks || 66;
+  let reloadMult = ship.faction === 'FRIENDLY'
     ? (state.combatModifiers?.missileReloadMultiplier ?? 1.0)
     : 1.0;
+  if (isGarnLightToCruiser(ship, effFaction, specKey)) {
+    // -25% rate-of-fire (0.75x ROF => 1.3333x reload interval)
+    reloadMult *= 1.0 / Math.max(0.25, fMods.lightCruiserOffenseMult || 0.75);
+  }
   ship.salvoCooldownTicksRemaining = Math.max(1, Math.round(baseTicks * reloadMult));
   ship.missileCooldown = ship.salvoCooldownTicksRemaining / 30;
 
   const prefix = ship.faction === 'HOSTILE' ? '🚨 ' : '';
   const isPlayerOwned = ship.faction === 'FRIENDLY';
+  const tag = isArtilleryShot ? 'Intra-System Radar Artillery' : 'Broadside/Bow';
   state.addLog(
     'ORDNANCE',
-    `${prefix}${ship.name} [${ship.faction}]: Broadside/Bow salvo of ${actuallyFired} missiles launched at ${target.name}!`,
+    `${prefix}${ship.name} [${ship.faction}]: ${tag} salvo of ${actuallyFired} missiles launched at ${target.name}!`,
     'warn',
     isPlayerOwned,
     ship.faction
@@ -149,14 +237,16 @@ export const fireMissileSalvo = fireMissiles;
 
 /**
  * Spawns broadside missiles with cubic Hermite spline physics.
- * Strictly avoids spread operators and cleans up dynamic allocations.
  */
 export function spawnBroadsideMissiles(
   ship: ShipEntity,
   target: ShipEntity,
   count: number,
   flankNormalAngle: number,
-  state: WeaponContext
+  state: WeaponContext,
+  isArtilleryShot: boolean = false,
+  launchDistance?: number,
+  localMissileRange?: number
 ): void {
   if (count <= 0) return;
   const r = ship.radius || 18;
@@ -167,14 +257,24 @@ export function spawnBroadsideMissiles(
   const fwdDirX = Math.cos(heading);
   const fwdDirY = Math.sin(heading);
 
-  const modifiers: Partial<CombatModifiers> = state.combatModifiers || {};
-  const effectiveMissileRange = BASE_TACTICAL_RANGES.missileLockRangeKm * (modifiers.missileRangeMult ?? 1.0);
-  const missileRange = effectiveMissileRange;
-  const doctrine = ship.aggressiveDoctrine || 'KILL';
-  const missileClass = getMissileClass(ship.role);
+  const specKey = ship.class || getShipClassKey(ship);
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const isPirateShooter = Boolean(
+    ship.isPirate || ship.factionId === 'PIRATE' || (ship.faction as string) === 'PIRATE' || ship.id.includes('pirate')
+  );
+  const missileClass = resolveMissileClass(ship, specKey);
+  let effectiveMissileDamage = resolveWarheadBaseDamage(missileClass, isPirateShooter);
+  if (!isPirateShooter && isYestiriApexCapital(ship, effFaction, specKey)) {
+    effectiveMissileDamage = Math.round(effectiveMissileDamage * 1.25);
+  }
 
-  const isPirateShooter = Boolean(ship.isPirate || ship.factionId === 'PIRATE' || (ship.faction as string) === 'PIRATE' || ship.id.includes('pirate'));
-  const effectiveMissileDamage = isPirateShooter ? 65.0 : 160.0;
+  const rawDist = launchDistance ?? Math.hypot(target.pos.x - ship.pos.x, target.pos.y - ship.pos.y);
+  const baseRange = localMissileRange ?? BASE_TACTICAL_RANGES.missileLockRangeKm;
+  const missileRange = isArtilleryShot ? Math.max(rawDist * 1.25, 400000) : baseRange;
+  const maxPoweredDist = isArtilleryShot ? Math.max(rawDist * 1.25, 400000) : missileRange * 1.15;
+  const maxLifetime = isArtilleryShot ? 1200.0 : 25.0;
+  const doctrine = ship.aggressiveDoctrine || 'KILL';
+  const sourceFactionTag = isPirateShooter ? 'PIRATE' : (effFaction as any);
 
   for (let k = 0; k < count; k++) {
     const spacing = count > 1 ? (k / (count - 1) - 0.5) * (r * 1.3) : 0;
@@ -184,11 +284,10 @@ export function spawnBroadsideMissiles(
     VEC_ORIGIN.x = originX;
     VEC_ORIGIN.y = originY;
 
-    // Spline tangents: starts along flank normal at ejection impulse, arcs to target
     const { m0, m1, duration } = computeSplineTangents(
       VEC_ORIGIN,
       flankAngle,
-      130, // ejection speed
+      130,
       target.pos,
       DEFAULT_MISSILE_SPEED
     );
@@ -200,8 +299,12 @@ export function spawnBroadsideMissiles(
       targetId: target.id,
       sourceShipId: ship.id,
       faction: ship.faction,
+      sourceFactionId: sourceFactionTag,
+      isSystemArtillery: isArtilleryShot,
+      requiresContinuousRadarLock: isArtilleryShot,
+      launchDistance: rawDist,
       speed: DEFAULT_MISSILE_SPEED,
-      maxLifetime: 20.0,
+      maxLifetime,
       lifetime: 0,
       alive: true,
       damage: effectiveMissileDamage,
@@ -209,7 +312,7 @@ export function spawnBroadsideMissiles(
       trail: [],
       trailSampleTimer: 0,
       range: missileRange,
-      maxPoweredDistance: missileRange * 1.10,
+      maxPoweredDistance: maxPoweredDist,
       distanceTraveled: 0,
       underPower: true,
       fuelExhausted: false,
@@ -218,7 +321,6 @@ export function spawnBroadsideMissiles(
       status: 'TRACKING',
       missileClass,
       heading: flankAngle,
-      // Broadside ejection physics fields
       isBroadsideEjection: true,
       ejectionTimer: 0.35,
       ejectionDuration: 0.35,
@@ -243,7 +345,10 @@ export function spawnBowMissiles(
   ship: ShipEntity,
   target: ShipEntity,
   count: number,
-  state: WeaponContext
+  state: WeaponContext,
+  isArtilleryShot: boolean = false,
+  launchDistance?: number,
+  localMissileRange?: number
 ): void {
   if (count <= 0) return;
   const r = ship.radius || 18;
@@ -253,14 +358,24 @@ export function spawnBowMissiles(
   const latDirX = -fwdDirY;
   const latDirY = fwdDirX;
 
-  const modifiers: Partial<CombatModifiers> = state.combatModifiers || {};
-  const effectiveMissileRange = BASE_TACTICAL_RANGES.missileLockRangeKm * (modifiers.missileRangeMult ?? 1.0);
-  const missileRange = effectiveMissileRange;
-  const doctrine = ship.aggressiveDoctrine || 'KILL';
-  const missileClass = getMissileClass(ship.role);
+  const specKey = ship.class || getShipClassKey(ship);
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const isPirateShooter = Boolean(
+    ship.isPirate || ship.factionId === 'PIRATE' || (ship.faction as string) === 'PIRATE' || ship.id.includes('pirate')
+  );
+  const missileClass = resolveMissileClass(ship, specKey);
+  let effectiveMissileDamage = resolveWarheadBaseDamage(missileClass, isPirateShooter);
+  if (!isPirateShooter && isYestiriApexCapital(ship, effFaction, specKey)) {
+    effectiveMissileDamage = Math.round(effectiveMissileDamage * 1.25);
+  }
 
-  const isPirateShooter = Boolean(ship.isPirate || ship.factionId === 'PIRATE' || (ship.faction as string) === 'PIRATE' || ship.id.includes('pirate'));
-  const effectiveMissileDamage = isPirateShooter ? 65.0 : 160.0;
+  const rawDist = launchDistance ?? Math.hypot(target.pos.x - ship.pos.x, target.pos.y - ship.pos.y);
+  const baseRange = localMissileRange ?? BASE_TACTICAL_RANGES.missileLockRangeKm;
+  const missileRange = isArtilleryShot ? Math.max(rawDist * 1.25, 400000) : baseRange;
+  const maxPoweredDist = isArtilleryShot ? Math.max(rawDist * 1.25, 400000) : missileRange * 1.15;
+  const maxLifetime = isArtilleryShot ? 1200.0 : 25.0;
+  const doctrine = ship.aggressiveDoctrine || 'KILL';
+  const sourceFactionTag = isPirateShooter ? 'PIRATE' : (effFaction as any);
 
   for (let k = 0; k < count; k++) {
     const spacing = count > 1 ? (k / (count - 1) - 0.5) * (r * 0.55) : 0;
@@ -276,8 +391,12 @@ export function spawnBowMissiles(
       targetId: target.id,
       sourceShipId: ship.id,
       faction: ship.faction,
+      sourceFactionId: sourceFactionTag,
+      isSystemArtillery: isArtilleryShot,
+      requiresContinuousRadarLock: isArtilleryShot,
+      launchDistance: rawDist,
       speed: DEFAULT_MISSILE_SPEED,
-      maxLifetime: 20.0,
+      maxLifetime,
       lifetime: 0,
       alive: true,
       damage: effectiveMissileDamage,
@@ -285,7 +404,7 @@ export function spawnBowMissiles(
       trail: [],
       trailSampleTimer: 0,
       range: missileRange,
-      maxPoweredDistance: missileRange * 1.10,
+      maxPoweredDistance: maxPoweredDist,
       distanceTraveled: 0,
       underPower: true,
       fuelExhausted: false,
@@ -303,9 +422,7 @@ export function spawnBowMissiles(
 
 /**
  * 2. DIRECT-FIRE ENERGY WEAPONS (CONTINUOUS LASERS & GRASERS)
- * Continuous laser arrays (50 DPS for 3.0s, R_beam <= 300km) and heavy grasers (100 DPS for 3.0s).
- * Eliminates per-tick object instantiation: updates target vectors in place.
- * Uses squared Euclidean distances exclusively.
+ * Scales DPS with mount counts and per-ship faction offense/beam-range modifiers (zero global bleed).
  */
 export function updateDirectFireWeapons(
   ship: ShipEntity,
@@ -317,18 +434,24 @@ export function updateDirectFireWeapons(
   const spec = SHIP_ARMAMENTS[specKey] || getShipArmament(ship.role);
   if (!spec) return;
 
+  const effFaction = (ship.proxyFaction || ship.factionId || 'NOVAN') as string;
+  const fMods = getFactionDoctrine(effFaction).modifiers;
+
   const dx = target.pos.x - ship.pos.x;
   const dy = target.pos.y - ship.pos.y;
-  const isGarnRing = Boolean(ship.isGarnRing || (ship.role === 'HQ' && (ship.factionId === 'GARN' || (ship.faction as any) === 'GARN')));
+  const isGarnRing = Boolean(ship.isGarnRing || (ship.role === 'HQ' && effFaction === 'GARN'));
   const ringRadius = isGarnRing ? (ship.radius || 700) : 0;
   const rawDist = Math.hypot(dx, dy);
   const effectiveDist = Math.max(0, rawDist - ringRadius);
   const dSq = effectiveDist * effectiveDist;
 
-  // Engagement validation: Offensive Energy Beam Array (300 km base, R_Beam = 1/8 R_Missile)
+  // Per-ship beam range (Yestiri +20% beam range without bleeding to enemies)
+  const researchBeamMult =
+    ship.faction === 'FRIENDLY'
+      ? (state.combatModifiers?.beamRangeMult ?? state.combatModifiers?.laserRangeMultiplier ?? 1.0)
+      : 1.0;
   const effectiveBeamRange =
-    BASE_TACTICAL_RANGES.offensiveBeamRangeKm *
-    (state.combatModifiers?.beamRangeMult ?? state.combatModifiers?.laserRangeMultiplier ?? 1.0);
+    BASE_TACTICAL_RANGES.offensiveBeamRangeKm * fMods.beamRangeMult * researchBeamMult;
   const beamRangeSq = effectiveBeamRange * effectiveBeamRange;
 
   if (dSq > beamRangeSq) {
@@ -343,16 +466,23 @@ export function updateDirectFireWeapons(
     return;
   }
 
-  // --- Offensive Continuous Lasers (50 DPS for 3.0s, R_Beam <= 300km) ---
+  let factionBeamOffenseMult = 1.0;
+  if (isGarnLightToCruiser(ship, effFaction, specKey)) {
+    factionBeamOffenseMult = fMods.lightCruiserOffenseMult || 0.75; // -25% Garn FG/DD/CR direct offense
+  } else if (isYestiriApexCapital(ship, effFaction, specKey)) {
+    factionBeamOffenseMult = 1.25; // +25% Yestiri Tier 8-10 Apex Resonance
+  }
+
+  // --- Offensive Continuous Lasers (25 DPS per mount for 3.0s) ---
   if ((ship.offensiveLaserCooldown || 0) > 0) {
     ship.offensiveLaserCooldown = Math.max(0, (ship.offensiveLaserCooldown || 0) - dt);
   }
 
   if (spec.offensiveLasers > 0) {
+    const laserDps = 25.0 * spec.offensiveLasers * factionBeamOffenseMult;
     if (ship.offensiveLaserTimer && ship.offensiveLaserTimer > 0) {
       ship.offensiveLaserTimer -= dt;
       ship.offensiveLaserActive = true;
-      // In-place vector update to prevent GC allocation spikes
       if (!ship.offensiveLaserTarget) {
         ship.offensiveLaserTarget = { x: target.pos.x, y: target.pos.y };
       } else {
@@ -361,14 +491,14 @@ export function updateDirectFireWeapons(
       }
       ship.offensiveLaserTargetId = target.id;
 
-      const dpsMult = state.combatModifiers?.laserDpsMultiplier || 1.0;
-      const damage = 50.0 * dt * dpsMult;
+      const dpsMult = ship.faction === 'FRIENDLY' ? (state.combatModifiers?.laserDpsMultiplier || 1.0) : 1.0;
+      const damage = laserDps * dt * dpsMult;
       applyEnergyDamage(target, damage, false, state);
 
       if (ship.offensiveLaserTimer <= 0) {
         ship.offensiveLaserActive = false;
         ship.offensiveLaserTarget = null;
-        ship.offensiveLaserCooldown = 3.5; // Thermal recharge cooldown
+        ship.offensiveLaserCooldown = 3.5;
       }
     } else if ((ship.offensiveLaserCooldown || 0) <= 0 && dSq <= beamRangeSq) {
       ship.offensiveLaserTimer = 3.0;
@@ -383,7 +513,7 @@ export function updateDirectFireWeapons(
       const isPlayerOwned = ship.faction === 'FRIENDLY';
       state.addLog(
         'ENERGY',
-        `⚡ ${ship.name}: Fired ${spec.offensiveLasers} Offensive Lasers at ${target.name} [50 DPS, 3.0s beam, <= ${Math.round(effectiveBeamRange)}km]`,
+        `⚡ ${ship.name}: Fired ${spec.offensiveLasers} Offensive Lasers at ${target.name} [${Math.round(laserDps)} DPS, 3.0s beam, <= ${Math.round(effectiveBeamRange)}km]`,
         'info',
         isPlayerOwned,
         ship.faction
@@ -391,16 +521,16 @@ export function updateDirectFireWeapons(
     }
   }
 
-  // --- Heavy Grasers (100 DPS for 3.0s, R_Beam <= 300km) ---
+  // --- Heavy Grasers (45 DPS per mount for 3.0s) ---
   if ((ship.offensiveGraserCooldown || 0) > 0) {
     ship.offensiveGraserCooldown = Math.max(0, (ship.offensiveGraserCooldown || 0) - dt);
   }
 
   if (spec.offensiveGrasers > 0) {
+    const graserDps = 45.0 * spec.offensiveGrasers * factionBeamOffenseMult;
     if (ship.offensiveGraserTimer && ship.offensiveGraserTimer > 0) {
       ship.offensiveGraserTimer -= dt;
       ship.offensiveGraserActive = true;
-      // In-place vector update to prevent GC allocation spikes
       if (!ship.offensiveGraserTarget) {
         ship.offensiveGraserTarget = { x: target.pos.x, y: target.pos.y };
       } else {
@@ -409,14 +539,14 @@ export function updateDirectFireWeapons(
       }
       ship.offensiveGraserTargetId = target.id;
 
-      const apMult = state.combatModifiers?.graserArmorPiercingMultiplier || 1.0;
-      const damage = 100.0 * dt * apMult;
+      const apMult = ship.faction === 'FRIENDLY' ? (state.combatModifiers?.graserArmorPiercingMultiplier || 1.0) : 1.0;
+      const damage = graserDps * dt * apMult;
       applyEnergyDamage(target, damage, true, state);
 
       if (ship.offensiveGraserTimer <= 0) {
         ship.offensiveGraserActive = false;
         ship.offensiveGraserTarget = null;
-        ship.offensiveGraserCooldown = 4.5; // Thermal recharge cooldown
+        ship.offensiveGraserCooldown = 4.5;
       }
     } else if ((ship.offensiveGraserCooldown || 0) <= 0 && dSq <= beamRangeSq) {
       ship.offensiveGraserTimer = 3.0;
@@ -431,7 +561,7 @@ export function updateDirectFireWeapons(
       const isPlayerOwned = ship.faction === 'FRIENDLY';
       state.addLog(
         'ENERGY',
-        `⚛️ ${ship.name}: Heavy Grasers engaged ${target.name} [100 DPS, Armor Piercing, 3.0s beam]!`,
+        `⚛️ ${ship.name}: ${spec.offensiveGrasers} Heavy Grasers engaged ${target.name} [${Math.round(graserDps)} DPS, Armor Piercing, 3.0s beam]!`,
         'warn',
         isPlayerOwned,
         ship.faction
@@ -441,8 +571,7 @@ export function updateDirectFireWeapons(
 }
 
 /**
- * 3. FLAT HULL & SHIELD ENERGY DAMAGE RESOLUTION
- * Pure flat hull/shield pools. Legacy armor-mitigation formulas and beam raycasting are pruned.
+ * 3. HULL & SHIELD ENERGY DAMAGE RESOLUTION (WITH ARMOR MITIGATION & HQ SIEGE)
  */
 export function applyEnergyDamage(
   target: ShipEntity,
@@ -456,18 +585,17 @@ export function applyEnergyDamage(
   }
 
   if (target.hullState === 'DESTROYED') return;
-  if (target.role === 'HQ') return; // Citadel fortress holds
+  const armorMit = Math.min(0.75, Math.max(0, target.armorMitigation ?? 0));
 
   // Shield resolution
   if (!target.shieldOverheated && target.shieldHp > 0) {
     let effectiveDmg = damage;
     if ((target.shieldHardeningTimer ?? 0) > 0) {
-      effectiveDmg *= 0.80; // 20% Novan hardening mitigation
+      effectiveDmg *= 0.80;
     }
     if (isPiercing) {
-      // Grasers pierce shields: 50% bypass directly into hull
       const shieldDmg = effectiveDmg * 0.5;
-      const hullDmg = damage * 0.5;
+      const hullDmg = damage * 0.5 * (1.0 - armorMit);
       target.shieldHp -= shieldDmg;
       target.shieldHeat += shieldDmg * 0.28;
       target.hullHp = Math.max(0, target.hullHp - hullDmg);
@@ -487,10 +615,11 @@ export function applyEnergyDamage(
     return;
   }
 
-  // Direct hull degradation
-  target.hullHp = Math.max(0, target.hullHp - damage);
+  // Direct hull degradation with Aldonah / HQ armor mitigation
+  const mitigatedHullDmg = damage * (1.0 - armorMit);
+  target.hullHp = Math.max(0, target.hullHp - mitigatedHullDmg);
   if (target.hullHp <= 0 && target.hullState === 'OPERATIONAL') {
-    target.hullState = 'CRIPPLED';
+    target.hullState = target.role === 'HQ' ? 'DESTROYED' : 'CRIPPLED';
     target.splineActive = false;
   }
 }

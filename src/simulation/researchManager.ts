@@ -63,9 +63,20 @@ export {
 export const STRUCTURE_UNLOCK_REQUIREMENTS: Partial<Record<StructureType, string>> = {
   PD_PLATFORM: 'mil-t1-defgrid',
   MISSILE_BATTERY: 'mil-t1-defgrid',
+  GARN_MISSILE_POD: 'mil-t1-defgrid',
   ORBITAL_REFINERY: 'civ-t2',
   BASTION: 'exp-t6',
 };
+
+function hasTechNode(completedNodes: Set<string> | string[] | null | undefined, nodeId: string): boolean {
+  if (!nodeId) return true;
+  if (!completedNodes) return false;
+  return completedNodes instanceof Set
+    ? completedNodes.has(nodeId)
+    : Array.isArray(completedNodes)
+    ? completedNodes.includes(nodeId)
+    : false;
+}
 
 /**
  * Fast zero-allocation helper for shipyard hull availability checks
@@ -77,7 +88,8 @@ export function isHullUnlocked(
   alliedFactions?: string[]
 ): boolean {
   if (!shipClass) return false;
-  const norm = String(shipClass || '').toUpperCase().replace(/\s+/g, '_');
+  const rawUpper = String(shipClass || '').toUpperCase().trim();
+  const norm = rawUpper.replace(/\s+/g, '_');
 
   // Liaal Doctrine: 3 native warships + civilian logistics + PROXY BUYING of allied faction hulls
   if (faction === 'LIAAL') {
@@ -88,60 +100,93 @@ export function isHullUnlocked(
       return true; // Light warship unlocked at baseline for Liaal
     }
     if (norm === 'LIAAL_MEDIUM' || norm === 'M_WS' || norm === 'M-WS') {
-      const req = HULL_UNLOCK_REQUIREMENTS[norm] || 'mil-t4';
-      if (!completedNodes) return false;
-      return completedNodes instanceof Set
-        ? completedNodes.has(req)
-        : Array.isArray(completedNodes) ? completedNodes.includes(req) : false;
+      const req = HULL_UNLOCK_REQUIREMENTS[norm] || HULL_UNLOCK_REQUIREMENTS['M-WS'] || 'mil-t4';
+      return hasTechNode(completedNodes, req);
     }
     if (norm === 'LIAAL_HEAVY' || norm === 'H_WS' || norm === 'H-WS') {
-      const req = HULL_UNLOCK_REQUIREMENTS[norm] || 'mil-t8';
-      if (!completedNodes) return false;
-      return completedNodes instanceof Set
-        ? completedNodes.has(req)
-        : Array.isArray(completedNodes) ? completedNodes.includes(req) : false;
+      const req = HULL_UNLOCK_REQUIREMENTS[norm] || HULL_UNLOCK_REQUIREMENTS['H-WS'] || 'mil-t8';
+      return hasTechNode(completedNodes, req);
     }
     // Utility logistic hulls
     if (norm === 'COLLIER' || norm === 'COL' || norm === 'TANKER' || norm === 'TNK' || norm === 'REPAIR' || norm === 'REP' || norm === 'SCRAP' || norm === 'SCP') {
       const req = HULL_UNLOCK_REQUIREMENTS[norm];
-      if (!req) return true;
-      if (!completedNodes) return false;
-      return completedNodes instanceof Set
-        ? completedNodes.has(req)
-        : Array.isArray(completedNodes) ? completedNodes.includes(req) : false;
+      return req ? hasTechNode(completedNodes, req) : true;
     }
 
-    // PROXY BUY POWERS: Liaal can commission any hull unlocked by their allied factions!
-    const hasAllies = alliedFactions && alliedFactions.some(f => f !== 'LIAAL');
-    if (hasAllies) {
-      if (norm === 'FRIGATE' || norm === 'FG') return true;
+    // PROXY BUY POWERS: Liaal can commission hulls unlocked by their active non-Liaal allies
+    const nonLiaalAllies = alliedFactions ? alliedFactions.filter(f => f && f !== 'LIAAL') : [];
+    if (nonLiaalAllies.length > 0) {
+      // Check faction-exclusive hulls against allied roster
+      if (norm === 'CARRIER' || norm === 'ESCORT_CARRIER' || norm === 'CV' || norm === 'CVE' || norm === 'SUPER_CARRIER' || norm === 'CVF') {
+        if (!nonLiaalAllies.includes('NOVAN')) return false;
+      }
+      if (norm === 'CITY_SHIP' || norm === 'CS') {
+        if (!nonLiaalAllies.includes('YESTIRI')) return false;
+      }
+      if (norm === 'CRUISER' || norm === 'GARN_CRUISER' || norm === 'CR') {
+        if (!nonLiaalAllies.includes('GARN')) return false;
+      }
+      if (norm === 'LIGHT_CRUISER' || norm === 'CL' || norm === 'HEAVY_CRUISER' || norm === 'CH') {
+        if (!nonLiaalAllies.some(f => f !== 'GARN')) return false;
+      }
+      if (norm === 'FRIGATE' || norm === 'FG') {
+        return nonLiaalAllies.some(f => f !== 'YESTIRI');
+      }
+      if (norm === 'DESTROYER' || norm === 'DD') {
+        if (nonLiaalAllies.includes('YESTIRI')) return true;
+      }
       const reqTechId = HULL_UNLOCK_REQUIREMENTS[norm];
       if (!reqTechId) return true;
-      if (!completedNodes) return true; // If ally possesses the blueprint
-      return completedNodes instanceof Set
-        ? completedNodes.has(reqTechId)
-        : Array.isArray(completedNodes) ? completedNodes.includes(reqTechId) : false;
+      if (!completedNodes) return true; // If ally possesses the blueprint without local set passed
+      return hasTechNode(completedNodes, reqTechId);
     }
 
-    // Without active allies, standard combat hulls remain restricted
+    // Without active allies, standard foreign combat hulls remain restricted
     return false;
   }
 
-  // Frigate (FG) and Miner (MN) are foundational escort/utility hulls unlocked at baseline
-  if (norm === 'FRIGATE' || norm === 'FG' || norm === 'MINER' || norm === 'MN') {
+  // Civilian & HQ hulls are universally accessible
+  if (norm === 'MINER' || norm === 'MN' || norm === 'BUILDER' || norm === 'BLD' || norm === 'HQ') {
     return true;
   }
-  // Yestiri starts directly with Destroyer (DD) unlocked at baseline; Frigate does not exist
-  if (faction === 'YESTIRI' && (norm === 'DESTROYER' || norm === 'DD')) {
+
+  // Liaal native missile freighters are exclusive to Liaal
+  if (
+    norm === 'LIAAL_LIGHT' || norm === 'L_WS' || norm === 'L-WS' ||
+    norm === 'LIAAL_MEDIUM' || norm === 'M_WS' || norm === 'M-WS' ||
+    norm === 'LIAAL_HEAVY' || norm === 'H_WS' || norm === 'H-WS'
+  ) {
+    return false;
+  }
+
+  // Yestiri Doctrine: Frigate does not exist; Destroyer (DD) is unlocked at T=0 baseline
+  if (faction === 'YESTIRI') {
+    if (norm === 'FRIGATE' || norm === 'FG') return false;
+    if (norm === 'DESTROYER' || norm === 'DD') return true;
+  }
+
+  // Faction-exclusive hull restrictions
+  if (norm === 'CARRIER' || norm === 'ESCORT_CARRIER' || norm === 'CV' || norm === 'CVE' || norm === 'SUPER_CARRIER' || norm === 'CVF') {
+    if (faction && faction !== 'NOVAN') return false;
+  }
+  if (norm === 'CITY_SHIP' || norm === 'CS') {
+    if (faction && faction !== 'YESTIRI') return false;
+  }
+  if (norm === 'CRUISER' || norm === 'GARN_CRUISER' || norm === 'CR') {
+    if (faction && faction !== 'GARN') return false;
+  }
+  if (norm === 'LIGHT_CRUISER' || norm === 'CL' || norm === 'HEAVY_CRUISER' || norm === 'CH') {
+    if (faction === 'GARN') return false;
+  }
+
+  // Frigate (FG) is foundational escort hull unlocked at baseline for non-Yestiri, non-Liaal factions
+  if (norm === 'FRIGATE' || norm === 'FG') {
     return true;
   }
+
   const reqTechId = HULL_UNLOCK_REQUIREMENTS[norm];
   if (!reqTechId) return true;
-  if (!completedNodes) return false;
-
-  return completedNodes instanceof Set
-    ? completedNodes.has(reqTechId)
-    : Array.isArray(completedNodes) ? completedNodes.includes(reqTechId) : false;
+  return hasTechNode(completedNodes, reqTechId);
 }
 
 /**
@@ -149,17 +194,17 @@ export function isHullUnlocked(
  */
 export function isStructureUnlocked(
   structureType: StructureType,
-  completedNodes?: Set<string> | string[] | null
+  completedNodes?: Set<string> | string[] | null,
+  faction?: string
 ): boolean {
   if (!structureType) return false;
   const safeNodes = completedNodes ?? new Set<string>();
-  const hasNode = (id: string) =>
-    safeNodes instanceof Set
-      ? safeNodes.has(id)
-      : Array.isArray(safeNodes)
-      ? safeNodes.includes(id)
-      : false;
+  const hasNode = (id: string) => hasTechNode(safeNodes, id);
 
+  if (structureType === 'GARN_MISSILE_POD') {
+    if (faction && faction !== 'GARN') return false;
+    return hasNode('mil-t1-defgrid') || hasNode('mil-t1') || hasNode('exp-t6');
+  }
   if (structureType === 'PD_PLATFORM' || structureType === 'MISSILE_BATTERY') {
     return hasNode('mil-t1-defgrid') || hasNode('mil-t1');
   }
@@ -409,11 +454,8 @@ export class ResearchManager {
     return isHullUnlocked(shipClass, this.completedNodes ?? new Set<string>(), faction, alliedFactions);
   }
 
-  /**
-   * Checks if a structure blueprint is unlocked
-   */
-  public isStructureUnlocked(structureType: StructureType): boolean {
-    return isStructureUnlocked(structureType, this.completedNodes ?? new Set<string>());
+  public isStructureUnlocked(structureType: StructureType, faction?: string): boolean {
+    return isStructureUnlocked(structureType, this.completedNodes ?? new Set<string>(), faction);
   }
 
   public isNodeCompleted(nodeId: string): boolean {
@@ -480,18 +522,44 @@ export class ResearchManager {
    * Returns a set of all unlocked hull roles and codes
    */
   public getUnlockedHulls(faction?: string): Set<string> {
+    const completed = this.completedNodes ?? new Set<string>();
+    if (faction === 'LIAAL') {
+      const set = new Set<string>(['LIAAL_LIGHT', 'L-WS', 'MINER', 'MN']);
+      if (completed.has('mil-t4')) { set.add('LIAAL_MEDIUM'); set.add('M-WS'); }
+      if (completed.has('mil-t8')) { set.add('LIAAL_HEAVY'); set.add('H-WS'); }
+      return set;
+    }
+
     const set = faction === 'YESTIRI'
       ? new Set<string>(['DESTROYER', 'DD', 'MINER', 'MN'])
       : new Set<string>(['FRIGATE', 'FG', 'MINER', 'MN']);
-    const completed = this.completedNodes ?? new Set<string>();
+
     if (completed.has('mil-t1')) { set.add('DESTROYER'); set.add('DD'); }
-    if (completed.has('mil-t2')) { set.add('LIGHT_CRUISER'); set.add('CL'); }
-    if (completed.has('mil-t4')) { set.add('HEAVY_CRUISER'); set.add('CH'); }
+    if (completed.has('mil-t2')) {
+      if (faction === 'GARN') {
+        set.add('CRUISER'); set.add('GARN_CRUISER'); set.add('CR');
+      } else {
+        set.add('LIGHT_CRUISER'); set.add('CL');
+      }
+    }
+    if (completed.has('mil-t4') && faction !== 'GARN') {
+      set.add('HEAVY_CRUISER'); set.add('CH');
+    }
     if (completed.has('mil-t6')) { set.add('BATTLECRUISER'); set.add('BC'); }
-    if (completed.has('mil-t8')) { set.add('BATTLESHIP'); set.add('BB'); }
+    if (completed.has('mil-t8')) {
+      set.add('BATTLESHIP'); set.add('BB');
+      if (!faction || faction === 'NOVAN') {
+        set.add('CARRIER'); set.add('ESCORT_CARRIER'); set.add('CV'); set.add('CVE');
+      }
+    }
     if (completed.has('mil-t10')) {
       set.add('DREADNOUGHT'); set.add('DN');
-      set.add('CITY_SHIP'); set.add('CS');
+      if (!faction || faction === 'NOVAN') {
+        set.add('SUPER_CARRIER'); set.add('CVF');
+      }
+      if (!faction || faction === 'YESTIRI') {
+        set.add('CITY_SHIP'); set.add('CS');
+      }
     }
     return set;
   }
@@ -499,7 +567,7 @@ export class ResearchManager {
   /**
    * Returns complete snapshot of research unlocks for shipyard and building controllers
    */
-  public getResearchState(): ResearchState {
+  public getResearchState(faction?: string): ResearchState {
     const completed = this.completedNodes ?? new Set<string>();
     const baseStructures: StructureType[] = [
       'SY_LIGHT',
@@ -515,6 +583,9 @@ export class ResearchManager {
     ];
     if (completed.has('mil-t1-defgrid') || completed.has('mil-t1')) {
       baseStructures.push('PD_PLATFORM', 'MISSILE_BATTERY');
+      if (!faction || faction === 'GARN') {
+        baseStructures.push('GARN_MISSILE_POD');
+      }
     }
     if (completed.has('civ-t2')) {
       baseStructures.push('ORBITAL_REFINERY');
@@ -525,7 +596,7 @@ export class ResearchManager {
 
     return {
       completedNodes: new Set(completed),
-      unlockedHulls: this.getUnlockedHulls(),
+      unlockedHulls: this.getUnlockedHulls(faction),
       unlockedStructures: new Set(baseStructures),
     };
   }

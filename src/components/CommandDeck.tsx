@@ -1,8 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { SimulationEngine } from '../simulation/engine';
-import { ShipEntity, NavalUnitRole, StructureType, CombatStance } from '../types';
+import { ShipEntity, NavalUnitRole, StructureType, CombatStance, FactionId } from '../types';
 import { STRUCTURE_CATALOG } from '../simulation/structures';
 import { placementController } from '../simulation/placementController';
+import {
+  SHIP_CONFIGS,
+  getEffectiveShipCost,
+  getShipyardParallelSlots,
+} from '../simulation/shipyardController';
+import { isHullUnlocked } from '../simulation/researchManager';
 import {
   CommandTooltipCard,
   ActiveTooltipState,
@@ -526,8 +532,67 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       )
     );
 
-    // Slots 5 through 14: Blank/inactive dark-glass frames (Slot 14 is reserved for [BACK] on sub-pages)
-    for (let i = 4; i < 14; i++) {
+    // Mobile Nomadic HQ Controls (Yestiri City-Ship HQ: Sublight maneuverable, canFtlJump: false)
+    let nextEmptySlotIdx = 4;
+    if (selectedShip && !selectedShip.isStationary) {
+      slots.push(
+        renderSlot(
+          4,
+          'cmd-hq-slot-move',
+          'MOVE',
+          moveModeActive ? 'TARGET' : 'SUBLIGHT',
+          <Navigation className="w-3.5 h-3.5 text-cyan-300" />,
+          onToggleMoveMode,
+          undefined,
+          {
+            type: 'ORDER',
+            payload: {
+              code: 'HQ-MOV',
+              title: "Nomadic HQ Sublight Vector ('M')",
+              description:
+                'Plot a sublight Hermite trajectory for the Yestiri City-Ship HQ to moor directly beside asteroid belts or reposition across the system.',
+            },
+          },
+          { active: moveModeActive, shortcut: '[M]' }
+        )
+      );
+
+      const hqCanJump = selectedShip.canFtlJump !== false;
+      slots.push(
+        renderSlot(
+          5,
+          'cmd-hq-slot-jump',
+          'FTL DRIVE',
+          hqCanJump ? (jumpModeActive ? 'TARGET' : 'READY') : 'SUBLIGHT',
+          <Zap className={`w-3.5 h-3.5 ${hqCanJump ? 'text-purple-400' : 'text-slate-600'}`} />,
+          () => {
+            if (hqCanJump && onToggleJumpMode) {
+              onToggleJumpMode();
+            }
+          },
+          undefined,
+          {
+            type: 'ORDER',
+            payload: {
+              code: 'HQ-JMP',
+              title: hqCanJump ? "Micro-Jump Drive ('J')" : 'FTL Drive Offline [Sublight Only]',
+              description: hqCanJump
+                ? 'Engages tactical FTL micro-jump displacement.'
+                : 'Starting Nomadic City-Ship HQ operates on sublight thrusters only (canFtlJump: false). Research Tier 10 City-Ship Genesis to construct FTL-capable City-Ships.',
+            },
+          },
+          {
+            active: hqCanJump && jumpModeActive,
+            disabled: !hqCanJump,
+            shortcut: hqCanJump ? '[J]' : undefined,
+          }
+        )
+      );
+      nextEmptySlotIdx = 6;
+    }
+
+    // Remaining slots: Blank/inactive dark-glass frames
+    for (let i = nextEmptySlotIdx; i < 14; i++) {
       slots.push(renderEmptySlot(i));
     }
 
@@ -955,13 +1020,31 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           (selectedShip as any).structureType === 'SY_HEAVY')
     );
 
+    const playerFaction = (engine.playerFaction || (engine as any).globalState?.playerFaction || 'NOVAN') as FactionId;
+    const isGarn = playerFaction === 'GARN';
+    const isYestiri = playerFaction === 'YESTIRI';
+    const isLiaal = playerFaction === 'LIAAL';
+
+    const alliedFactions =
+      typeof engine.getDiplomaticAllies === 'function'
+        ? engine.getDiplomaticAllies()
+        : ([playerFaction] as FactionId[]);
+
+    // Detect if Liaal has directly selected an Allied non-Liaal Shipyard for Proxy Commissioning
+    const selectedYardFaction = (selectedShip?.factionId || playerFaction) as FactionId;
+    const isAlliedProxyYard = Boolean(
+      isLiaal &&
+        isYardSelected &&
+        selectedYardFaction !== 'LIAAL' &&
+        alliedFactions.includes(selectedYardFaction)
+    );
+
     // Identify yard tier if shipyard is selected
     const selectedYardRole = selectedShip?.role || (selectedShip as any)?.structureType || '';
     const isLightYard = isYardSelected && selectedYardRole === 'SY_LIGHT';
     const isMediumYard = isYardSelected && selectedYardRole === 'SY_MEDIUM';
-    const isHeavyYard = isYardSelected && selectedYardRole === 'SY_HEAVY';
 
-    // Local gravity well orbital shipyards lookup helper
+    // Local gravity well orbital shipyards lookup helper (owned by player)
     const getLocalShipyards = (): ShipEntity[] => {
       if (!selectedShip) return [];
       const hqWell = selectedShip.gravityWellBody;
@@ -970,6 +1053,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
       return (engine.ships ?? []).filter((s) => {
         if (s.faction !== 'FRIENDLY' || s.hullState === 'DESTROYED' || s.isUnderConstruction) return false;
+        if (s.factionId && s.factionId !== playerFaction) return false;
         const role = s.role || (s as any).structureType || '';
         const isYard = role === 'SY_LIGHT' || role === 'SY_MEDIUM' || role === 'SY_HEAVY';
         if (!isYard) return false;
@@ -984,7 +1068,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
     const localYards = getLocalShipyards();
 
-    // Helper to find best capable local yard for medium / heavy hulls
+    // Helper to find best capable local yard for light / medium / heavy hulls
     const findCapableYard = (tierRequired: 'LIGHT' | 'MEDIUM' | 'HEAVY'): ShipEntity | null => {
       if (isYardSelected && selectedShip) return selectedShip;
       if (tierRequired === 'HEAVY') {
@@ -1006,8 +1090,29 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       return localYards[0] || null;
     };
 
+    // Helper for Liaal to find an operational allied shipyard of a given faction & minimum tier
+    const findAlliedProxyYard = (
+      allyFaction: FactionId,
+      tierRequired: 'LIGHT' | 'MEDIUM' | 'HEAVY'
+    ): ShipEntity | null => {
+      if (isAlliedProxyYard && selectedShip && selectedYardFaction === allyFaction) {
+        return selectedShip;
+      }
+      const candidates = (engine.ships ?? []).filter((s) => {
+        if (s.hullState === 'DESTROYED' || s.isUnderConstruction) return false;
+        if (s.factionId !== allyFaction) return false;
+        if (s.allowProxyBuild === false) return false;
+        const r = s.role || (s as any).structureType || '';
+        if (tierRequired === 'HEAVY') return r === 'SY_HEAVY';
+        if (tierRequired === 'MEDIUM') return r === 'SY_HEAVY' || r === 'SY_MEDIUM';
+        return r === 'SY_HEAVY' || r === 'SY_MEDIUM' || r === 'SY_LIGHT' || r === 'HQ';
+      });
+      return candidates[0] || null;
+    };
+
     interface CraftSpec {
       role: NavalUnitRole;
+      shipKey?: string;
       code: string;
       name: string;
       tierCategory: 'LIGHT' | 'MEDIUM' | 'HEAVY';
@@ -1017,6 +1122,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       requiresTech: boolean;
       techCode?: string;
       techName?: string;
+      proxyAllyFaction?: FactionId;
       icon: React.ReactNode;
       accent: string;
     }
@@ -1025,6 +1131,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     const row1Crafts: CraftSpec[] = [
       {
         role: 'FRIGATE',
+        shipKey: 'FRIGATE',
         code: 'FG',
         name: 'Frigate',
         tierCategory: 'LIGHT',
@@ -1037,6 +1144,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'DESTROYER',
+        shipKey: 'DESTROYER',
         code: 'DD',
         name: 'Destroyer',
         tierCategory: 'LIGHT',
@@ -1051,6 +1159,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'MINER',
+        shipKey: 'MINER',
         code: 'MINER',
         name: 'Autonomous Miner',
         tierCategory: 'LIGHT',
@@ -1063,57 +1172,61 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'COLLIER',
+        shipKey: 'COLLIER',
         code: 'COL',
         name: 'Fleet Collier',
         tierCategory: 'MEDIUM',
-        metallic: 3000,
-        organic: 800,
-        buildTime: 22,
-        requiresTech: true,
+        metallic: 3500,
+        organic: 900,
+        buildTime: 28,
+        requiresTech: false,
         techCode: 'COL',
-        techName: 'Civic Tier 3 / Military Tier 4 [Fleet Logistics Collier]',
+        techName: 'Medium Shipyard Logistics Authorization',
         icon: <Package className="w-3.5 h-3.5 text-amber-300" />,
         accent: '#fbbf24',
       },
       {
         role: 'TANKER',
+        shipKey: 'TANKER',
         code: 'TNK',
         name: 'Fuel Tanker',
         tierCategory: 'MEDIUM',
         metallic: 3200,
-        organic: 900,
-        buildTime: 22,
-        requiresTech: true,
+        organic: 1100,
+        buildTime: 28,
+        requiresTech: false,
         techCode: 'TNK',
-        techName: 'Civic Tier 3 / Military Tier 4 [Fleet Fuel Tanker]',
+        techName: 'Medium Shipyard Logistics Authorization',
         icon: <Fuel className="w-3.5 h-3.5 text-orange-400" />,
         accent: '#fb923c',
       },
       {
         role: 'REPAIR',
+        shipKey: 'REPAIR',
         code: 'REP',
         name: 'Fleet Repair Ship',
         tierCategory: 'MEDIUM',
-        metallic: 4000,
-        organic: 1200,
-        buildTime: 28,
-        requiresTech: true,
+        metallic: 4200,
+        organic: 1400,
+        buildTime: 32,
+        requiresTech: false,
         techCode: 'REP',
-        techName: 'Civic Tier 3 / Military Tier 4 [Fleet Auxiliary Repair Ship]',
+        techName: 'Medium Shipyard Logistics Authorization',
         icon: <Wrench className="w-3.5 h-3.5 text-emerald-400" />,
         accent: '#34d399',
       },
       {
         role: 'SCRAP',
+        shipKey: 'SCRAP',
         code: 'SCP',
         name: 'Salvager',
         tierCategory: 'MEDIUM',
-        metallic: 2500,
-        organic: 700,
-        buildTime: 20,
-        requiresTech: true,
+        metallic: 3000,
+        organic: 800,
+        buildTime: 24,
+        requiresTech: false,
         techCode: 'SCP',
-        techName: 'Civic Tier 3 / Military Tier 4 [Autonomous Salvage Tender]',
+        techName: 'Medium Shipyard Logistics Authorization',
         icon: <Trash2 className="w-3.5 h-3.5 text-lime-400" />,
         accent: '#a3e635',
       },
@@ -1122,15 +1235,16 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     // Row 2: Cruisers, Battleships, & Carriers (Slots 7-13)
     const garnCruiserSpec: CraftSpec = {
       role: 'CRUISER',
+      shipKey: 'GARN_CRUISER',
       code: 'CR',
       name: 'Garn Cruiser',
-      tierCategory: 'MEDIUM',
+      tierCategory: 'LIGHT',
       metallic: 4200,
       organic: 1100,
       buildTime: 32,
       requiresTech: true,
-      techCode: 'CL',
-      techName: 'Tier 2 Military Research: [Annular Cruiser Frame Certification]',
+      techCode: 'CR',
+      techName: 'Tier 2 Military Research: [Garn Line Cruiser Certification]',
       icon: <Anchor className="w-3.5 h-3.5 text-emerald-400" />,
       accent: '#10b981',
     };
@@ -1138,6 +1252,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     const row2Crafts: CraftSpec[] = [
       {
         role: 'LIGHT_CRUISER',
+        shipKey: 'LIGHT_CRUISER',
         code: 'CL',
         name: 'Light Cruiser',
         tierCategory: 'LIGHT',
@@ -1152,6 +1267,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'HEAVY_CRUISER',
+        shipKey: 'HEAVY_CRUISER',
         code: 'CH',
         name: 'Heavy Cruiser',
         tierCategory: 'MEDIUM',
@@ -1166,6 +1282,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'BATTLECRUISER',
+        shipKey: 'BATTLECRUISER',
         code: 'BC',
         name: 'Battlecruiser',
         tierCategory: 'MEDIUM',
@@ -1180,6 +1297,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'BATTLESHIP',
+        shipKey: 'BATTLESHIP',
         code: 'BB',
         name: 'Battleship',
         tierCategory: 'HEAVY',
@@ -1194,6 +1312,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'DREADNOUGHT',
+        shipKey: 'DREADNOUGHT',
         code: 'DN',
         name: 'Dreadnought',
         tierCategory: 'HEAVY',
@@ -1208,6 +1327,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       },
       {
         role: 'CARRIER',
+        shipKey: 'CARRIER',
         code: 'CV',
         name: 'Fleet Carrier',
         tierCategory: 'HEAVY',
@@ -1216,7 +1336,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         buildTime: 80,
         requiresTech: true,
         techCode: 'CV',
-        techName: 'Tier 7 Military Research: [Fleet Carrier Aerospace Gantry]',
+        techName: 'Tier 8 Military Research: [Fleet Carrier Aerospace Gantry]',
         icon: <Layers className="w-3.5 h-3.5 text-violet-400" />,
         accent: '#c084fc',
       },
@@ -1224,6 +1344,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
     const superCarrierSpec: CraftSpec = {
       role: 'SUPER_CARRIER',
+      shipKey: 'SUPER_CARRIER',
       code: 'CVF',
       name: 'Super-Carrier',
       tierCategory: 'HEAVY',
@@ -1232,13 +1353,14 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       buildTime: 110,
       requiresTech: true,
       techCode: 'CVF',
-      techName: 'Tier 9 Military Research: [Apex Super-Carrier Strategic Protocol]',
+      techName: 'Tier 10 Military Research: [Apex Super-Carrier Strategic Protocol]',
       icon: <Crown className="w-3.5 h-3.5 text-amber-400" />,
       accent: '#fbbf24',
     };
 
     const cityShipSpec: CraftSpec = {
       role: 'CITY_SHIP',
+      shipKey: 'CITY_SHIP',
       code: 'CS',
       name: 'City Ship',
       tierCategory: 'HEAVY',
@@ -1254,12 +1376,13 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
     const liaalLightSpec: CraftSpec = {
       role: 'LIAAL_LIGHT',
+      shipKey: 'LIAAL_LIGHT',
       code: 'L-WS',
       name: 'L-WS Light',
       tierCategory: 'LIGHT',
-      metallic: 2400,
-      organic: 650,
-      buildTime: 22,
+      metallic: 1800,
+      organic: 500,
+      buildTime: 18,
       requiresTech: false,
       icon: <Crosshair className="w-3.5 h-3.5 text-amber-400" />,
       accent: '#f97316',
@@ -1267,50 +1390,73 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
 
     const liaalMediumSpec: CraftSpec = {
       role: 'LIAAL_MEDIUM',
+      shipKey: 'LIAAL_MEDIUM',
       code: 'M-WS',
       name: 'M-WS Med',
       tierCategory: 'MEDIUM',
-      metallic: 5800,
-      organic: 1400,
-      buildTime: 38,
+      metallic: 4800,
+      organic: 1200,
+      buildTime: 32,
       requiresTech: true,
       techCode: 'M-WS',
-      techName: 'Tier 4 Military Research: [Liaal 45-Salvo Volley Battery]',
+      techName: 'Tier 4 Military Research: [Liaal 56-Salvo Volley Freighter]',
       icon: <Crosshair className="w-3.5 h-3.5 text-orange-400" />,
       accent: '#ea580c',
     };
 
     const liaalHeavySpec: CraftSpec = {
       role: 'LIAAL_HEAVY',
+      shipKey: 'LIAAL_HEAVY',
       code: 'H-WS',
       name: 'H-WS Hvy',
       tierCategory: 'HEAVY',
-      metallic: 20000,
-      organic: 4500,
-      buildTime: 80,
+      metallic: 15000,
+      organic: 3800,
+      buildTime: 65,
       requiresTech: true,
       techCode: 'H-WS',
-      techName: 'Tier 8 Military Research: [Liaal 100-Salvo Cataclysm Titan]',
+      techName: 'Tier 8 Military Research: [Liaal 110-Salvo Cataclysm Freighter]',
       icon: <Zap className="w-3.5 h-3.5 text-red-400" />,
       accent: '#c2410c',
     };
 
-    const playerFaction = engine.playerFaction || (engine as any).globalState?.playerFaction || 'NOVAN';
-    const isGarn = playerFaction === 'GARN' || (engine.ships ?? []).some(s => s && s.role === 'HQ' && (s.factionId === 'GARN' || (s.faction as any) === 'GARN'));
-    const isYestiri = playerFaction === 'YESTIRI' || (engine.ships ?? []).some(s => s && s.role === 'HQ' && (s.factionId === 'YESTIRI' || (s.faction as any) === 'YESTIRI'));
-    const isLiaal = playerFaction === 'LIAAL' || (engine.ships ?? []).some(s => s && s.role === 'HQ' && (s.factionId === 'LIAAL' || (s.faction as any) === 'LIAAL'));
-    const isKovak = playerFaction === 'KOVAK' || (engine.ships ?? []).some(s => s && s.role === 'HQ' && (s.factionId === 'KOVAK' || (s.faction as any) === 'KOVAK'));
+    const fmtNer = (n: number) => (n % 1 !== 0 ? n.toFixed(1) : Math.round(n).toLocaleString());
 
     const renderCraftSlot = (craft: CraftSpec, slotIdx: number) => {
-      const isTechUnlocked = craft.requiresTech
-        ? engine.isHullUnlocked(craft.techCode || craft.code)
-        : true;
+      const buildOrderKey = craft.shipKey || craft.role;
+      const isProxyCommission = Boolean(isAlliedProxyYard || craft.proxyAllyFaction);
+      const targetHullFaction: FactionId = isAlliedProxyYard
+        ? selectedYardFaction
+        : (craft.proxyAllyFaction || playerFaction);
 
-      const costMultiplier = isKovak ? 0.50 : 1.0;
-      const buildTimeMultiplier = isKovak ? 0.50 : 1.0;
-      const effectiveMetallic = Math.round(craft.metallic * costMultiplier);
-      const effectiveOrganic = Math.round(craft.organic * costMultiplier);
-      const effectiveBuildTime = Math.max(1, Math.round(craft.buildTime * buildTimeMultiplier));
+      const canonicalSpec =
+        SHIP_CONFIGS[buildOrderKey] ||
+        SHIP_CONFIGS[craft.code] ||
+        SHIP_CONFIGS[craft.role] ||
+        SHIP_CONFIGS.FRIGATE;
+
+      const effCost = getEffectiveShipCost(
+        canonicalSpec,
+        targetHullFaction,
+        engine.unlockedTechs
+      );
+
+      const royaltyM = isProxyCommission ? Math.ceil(effCost.costM * 0.10) : 0;
+      const royaltyO = isProxyCommission ? Math.ceil(effCost.costO * 0.10) : 0;
+      const effectiveMetallic = effCost.costM + royaltyM;
+      const effectiveOrganic = effCost.costO + royaltyO;
+      const effectiveNeridium = effCost.neridiumCost;
+      const effectiveBuildTime = effCost.buildTicks;
+
+      const isTechUnlocked = !craft.requiresTech
+        ? true
+        : isProxyCommission
+        ? isHullUnlocked(craft.techCode || craft.code, engine.unlockedTechs, targetHullFaction) ||
+          craft.code === 'FG' ||
+          craft.code === 'DD' ||
+          craft.code === 'CL' ||
+          craft.code === 'CR'
+        : engine.isHullUnlocked(craft.techCode || craft.code);
 
       let activeStation: ShipEntity | null = null;
       let isBuildable = false;
@@ -1318,7 +1464,54 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       let federationStatusText = '';
       let lockReason = '';
 
-      if (!isTechUnlocked) {
+      if (isProxyCommission) {
+        const proxyYard = isAlliedProxyYard
+          ? selectedShip
+          : craft.proxyAllyFaction
+          ? findAlliedProxyYard(craft.proxyAllyFaction, craft.tierCategory)
+          : null;
+
+        if (!proxyYard) {
+          federationState = 'NO_LOCAL_SHIPYARD';
+          federationStatusText = `UNBUILDABLE: REQUIRES ALLIED ${targetHullFaction} ${craft.tierCategory} SHIPYARD WITH [PROXY: ALLOW]`;
+          lockReason = federationStatusText;
+          isBuildable = false;
+        } else if (proxyYard.allowProxyBuild === false) {
+          federationState = 'NO_LOCAL_SHIPYARD';
+          federationStatusText = `UNBUILDABLE: ${proxyYard.name.toUpperCase()} HAS DISABLED PROXY LEASING`;
+          lockReason = federationStatusText;
+          isBuildable = false;
+          activeStation = proxyYard;
+        } else if (!isTechUnlocked) {
+          federationState = 'TECH_LOCKED';
+          federationStatusText = 'UNBUILDABLE: ALLIED HULL TECH LOCKED';
+          lockReason = `UNBUILDABLE: REQUIRES ${craft.techName || craft.name}`;
+          isBuildable = false;
+          activeStation = proxyYard;
+        } else {
+          const yardRole = proxyYard.role || (proxyYard as any).structureType || '';
+          const yardIsLight = yardRole === 'SY_LIGHT' || yardRole === 'HQ';
+          const yardIsMed = yardRole === 'SY_MEDIUM';
+          if (craft.tierCategory === 'MEDIUM' && yardIsLight) {
+            federationState = 'NO_LOCAL_SHIPYARD';
+            federationStatusText = 'UNBUILDABLE: REQUIRES ALLIED MEDIUM OR HEAVY SHIPYARD';
+            lockReason = federationStatusText;
+            isBuildable = false;
+            activeStation = proxyYard;
+          } else if (craft.tierCategory === 'HEAVY' && (yardIsLight || yardIsMed)) {
+            federationState = 'NO_LOCAL_SHIPYARD';
+            federationStatusText = 'UNBUILDABLE: REQUIRES ALLIED HEAVY SHIPYARD';
+            lockReason = federationStatusText;
+            isBuildable = false;
+            activeStation = proxyYard;
+          } else {
+            activeStation = proxyYard;
+            federationState = 'BUILDABLE';
+            federationStatusText = `PROXY LEASE VIA ${proxyYard.name.toUpperCase()} (+10% ROYALTY)`;
+            isBuildable = true;
+          }
+        }
+      } else if (!isTechUnlocked) {
         federationState = 'TECH_LOCKED';
         federationStatusText = 'UNBUILDABLE: RESEARCH PREREQUISITE UNMET';
         lockReason = `UNBUILDABLE: RESEARCH PREREQUISITE UNMET (${craft.techName || craft.name})`;
@@ -1326,7 +1519,6 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         activeStation = isYardSelected ? selectedShip : null;
       } else if (isYardSelected && selectedShip) {
         activeStation = selectedShip;
-        // Direct shipyard selection capability check
         if (craft.tierCategory === 'MEDIUM' && isLightYard) {
           federationState = 'NO_LOCAL_SHIPYARD';
           federationStatusText = 'UNBUILDABLE: REQUIRES MEDIUM OR HEAVY SHIPYARD SLIPWAY';
@@ -1345,7 +1537,12 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         }
       } else {
         // At HQ Integrated Command
-        if (craft.role === 'FRIGATE' || craft.role === 'DESTROYER' || craft.role === 'MINER') {
+        const isHqIntegratedHull =
+          craft.role === 'FRIGATE' ||
+          craft.role === 'DESTROYER' ||
+          craft.role === 'LIAAL_LIGHT' ||
+          craft.role === 'MINER';
+        if (isHqIntegratedHull) {
           activeStation = selectedShip;
           federationState = 'BUILDABLE';
           federationStatusText = 'BUILDABLE (HQ INTEGRATED SLIPWAY)';
@@ -1403,9 +1600,11 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         }
       }
 
-      const canAfford = hqResources.metallic >= effectiveMetallic && hqResources.organic >= effectiveOrganic;
+      const curNer = (hqResources as any).neridium ?? 0;
       const deficitM = Math.max(0, effectiveMetallic - hqResources.metallic);
       const deficitO = Math.max(0, effectiveOrganic - hqResources.organic);
+      const deficitNer = Math.max(0, Math.round((effectiveNeridium - curNer) * 10) / 10);
+      const canAfford = deficitM === 0 && deficitO === 0 && deficitNer <= 0;
       const hasResourceDeficit = !canAfford;
 
       const lockType: 'RESEARCH' | 'SLIPWAY' | 'RESOURCE' | 'NONE' = !isTechUnlocked
@@ -1417,36 +1616,51 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         : 'NONE';
 
       const costText = hasResourceDeficit
-        ? `-${deficitM > 0 ? `${deficitM}M` : ''}${deficitO > 0 ? ` ${deficitO}O` : ''}`.trim()
-        : `${effectiveMetallic}M`;
+        ? `-${deficitM > 0 ? `${deficitM}M` : ''}${deficitO > 0 ? ` ${deficitO}O` : ''}${deficitNer > 0 ? ` ${fmtNer(deficitNer)}N` : ''}`.trim()
+        : `${effectiveMetallic}M${effectiveNeridium > 0 ? ` • ${fmtNer(effectiveNeridium)}N` : ''}`;
 
       const targetStation = activeStation ?? (localYards[0] || selectedShip);
-      const queueItems = targetStation
-        ? (targetStation.productionQueue ?? []).filter((q) => q.unitRole === craft.role)
-        : [];
+      const parallelSlots = getShipyardParallelSlots(targetStation, engine.unlockedTechs);
+      const fullQueue = targetStation?.productionQueue ?? [];
+      const queueItems = fullQueue.filter(
+        (q) => q.unitRole === craft.role || (q as any).shipClass === buildOrderKey
+      );
       const queueCount = queueItems.length;
+
+      let activeBuilding: any = null;
+      let activeSlipLabel = '';
+      for (let sIdx = 0; sIdx < Math.min(parallelSlots, fullQueue.length); sIdx++) {
+        const q = fullQueue[sIdx];
+        if (q && (q.unitRole === craft.role || (q as any).shipClass === buildOrderKey)) {
+          activeBuilding = q;
+          activeSlipLabel = parallelSlots > 1 ? `SLIP ${sIdx + 1}/${parallelSlots}` : 'SLIP 1';
+          break;
+        }
+      }
 
       const badge = !isTechUnlocked
         ? 'LOCK'
-        : federationStatusText.includes('REQUIRES')
-        ? (federationStatusText.includes('SLIPWAY') ? 'SLIPWAY' : 'REQ SY')
+        : federationStatusText.includes('UNBUILDABLE')
+        ? (isProxyCommission ? 'NO PROXY' : federationStatusText.includes('SLIPWAY') ? 'SLIPWAY' : 'REQ SY')
         : queueCount > 0
         ? `x${queueCount}`
+        : isProxyCommission
+        ? 'PROXY'
         : undefined;
 
       return renderSlot(
         slotIdx,
-        `cmd-hq-ship-${craft.code.toLowerCase()}`,
+        `cmd-hq-ship-${craft.code.toLowerCase()}-${slotIdx}`,
         craft.code,
         craft.name.toUpperCase().slice(0, 8),
         craft.icon,
         () => {
           if (isBuildable && activeStation) {
-            engine.queueBuildOrder(activeStation.id, craft.role);
+            engine.queueBuildOrder(activeStation.id, buildOrderKey);
             if (activeStation.id !== selectedShip?.id) {
               engine.addLog(
                 'LOGISTICS',
-                `Dispatched ${craft.name} [${craft.code}] order to local orbital shipyard ${activeStation.name}.`,
+                `Dispatched ${craft.name} [${craft.code}] order to ${isProxyCommission ? 'allied proxy ' : ''}shipyard ${activeStation.name}.`,
                 'info'
               );
             }
@@ -1454,7 +1668,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
             engine.addLog('LOGISTICS', `Fabrication Order Rejected: ${lockReason || federationStatusText}`, 'warn');
           }
         },
-        (e) => {
+        () => {
           if (isBuildable && activeStation && queueCount > 0) {
             const last = queueItems[queueItems.length - 1];
             if (last) engine.cancelBuildOrder(activeStation.id, last.id);
@@ -1464,23 +1678,29 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           type: 'BUILD_SHIP',
           payload: {
             role: craft.role,
+            shipKey: buildOrderKey,
             code: craft.code,
             name: craft.name,
+            tierCategory: craft.tierCategory,
             metallic: effectiveMetallic,
             organic: effectiveOrganic,
+            neridiumCost: effectiveNeridium,
             deficitM,
             deficitO,
             hasResourceDeficit,
             lockType,
             buildTime: effectiveBuildTime,
-            requiresShipyard: craft.tierCategory !== 'LIGHT' || craft.role === 'LIGHT_CRUISER',
+            parallelSlots,
+            activeBuilding,
+            activeSlipLabel,
+            requiresShipyard: !['FRIGATE', 'DESTROYER', 'LIAAL_LIGHT', 'MINER'].includes(craft.role),
             isLocked: !isBuildable,
             lockReason,
             federationState,
             federationStatusText,
             selectedStation: targetStation,
             queueCount,
-            description: `${craft.name} [${craft.code}]. ${federationStatusText}. Left-click to queue fabrication, right-click to cancel order.`,
+            description: canonicalSpec.description || `${craft.name} [${craft.code}]. ${federationStatusText}.`,
           },
         },
         {
@@ -1495,21 +1715,169 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       );
     };
 
-    // Render Row 1: Light Screeners & Fleet Logistics (slots 0-6)
-    // For Liaal: Only Light Warship (L-WS) + Logistics (Miners, Colliers, Tankers, Repairs, Salvagers)
-    // For Yestiri: Frigate does not exist, they start directly with the Destroyer unlocked
+    // Build Row 1 & Row 2 rosters based on selected shipyard (native vs Liaal Allied Proxy Yard)
     let effectiveRow1Crafts: CraftSpec[];
-    if (isLiaal) {
+    let effectiveRow2Crafts: CraftSpec[];
+
+    if (isAlliedProxyYard) {
+      // Liaal inspecting an Allied Shipyard directly: expose the Ally's sovereign hull roster!
+      if (selectedYardFaction === 'YESTIRI') {
+        effectiveRow1Crafts = row1Crafts
+          .filter((c) => c.role === 'DESTROYER')
+          .map((c) => ({ ...c, requiresTech: false, proxyAllyFaction: 'YESTIRI' }));
+        effectiveRow2Crafts = [
+          ...row2Crafts
+            .filter((c) => c.role !== 'CARRIER')
+            .map((c) => ({ ...c, proxyAllyFaction: 'YESTIRI' as FactionId })),
+          { ...cityShipSpec, proxyAllyFaction: 'YESTIRI' },
+        ];
+      } else if (selectedYardFaction === 'GARN') {
+        effectiveRow1Crafts = row1Crafts
+          .filter((c) => c.role === 'FRIGATE' || c.role === 'DESTROYER')
+          .map((c) => ({ ...c, proxyAllyFaction: 'GARN' }));
+        effectiveRow2Crafts = [
+          { ...garnCruiserSpec, proxyAllyFaction: 'GARN' },
+          ...row2Crafts
+            .filter((c) => c.role !== 'LIGHT_CRUISER' && c.role !== 'HEAVY_CRUISER' && c.role !== 'CARRIER')
+            .map((c) => ({ ...c, proxyAllyFaction: 'GARN' as FactionId })),
+        ];
+      } else if (selectedYardFaction === 'NOVAN') {
+        effectiveRow1Crafts = row1Crafts
+          .filter((c) => c.role === 'FRIGATE' || c.role === 'DESTROYER')
+          .map((c) => ({ ...c, proxyAllyFaction: 'NOVAN' }));
+        effectiveRow2Crafts = row2Crafts.map((c) => ({ ...c, proxyAllyFaction: 'NOVAN' }));
+      } else {
+        effectiveRow1Crafts = row1Crafts
+          .filter((c) => c.role === 'FRIGATE' || c.role === 'DESTROYER')
+          .map((c) => ({ ...c, proxyAllyFaction: selectedYardFaction }));
+        effectiveRow2Crafts = row2Crafts
+          .filter((c) => c.role !== 'CARRIER')
+          .map((c) => ({ ...c, proxyAllyFaction: selectedYardFaction }));
+      }
+    } else if (isLiaal) {
       effectiveRow1Crafts = [
         liaalLightSpec,
-        ...row1Crafts.filter(craft => craft.role !== 'FRIGATE' && craft.role !== 'DESTROYER')
+        ...row1Crafts.filter((craft) => craft.role !== 'FRIGATE' && craft.role !== 'DESTROYER'),
+      ];
+
+      const proxySpecs: CraftSpec[] = [];
+      if (alliedFactions.includes('GARN')) {
+        proxySpecs.push({
+          role: 'CRUISER',
+          shipKey: 'GARN_CRUISER',
+          code: 'CR',
+          name: 'Garn Proxy CR',
+          tierCategory: 'LIGHT',
+          metallic: 4200,
+          organic: 1100,
+          buildTime: 32,
+          requiresTech: false,
+          techCode: 'CR',
+          proxyAllyFaction: 'GARN',
+          icon: <Shield className="w-3.5 h-3.5 text-emerald-400" />,
+          accent: '#22c55e',
+        });
+      }
+      if (alliedFactions.includes('NOVAN')) {
+        proxySpecs.push({
+          role: 'BATTLECRUISER',
+          shipKey: 'BATTLECRUISER',
+          code: 'BC',
+          name: 'Novan Proxy BC',
+          tierCategory: 'MEDIUM',
+          metallic: 8500,
+          organic: 1800,
+          buildTime: 45,
+          requiresTech: true,
+          techCode: 'BC',
+          proxyAllyFaction: 'NOVAN',
+          icon: <Zap className="w-3.5 h-3.5 text-cyan-400" />,
+          accent: '#00f0ff',
+        });
+      }
+      if (alliedFactions.includes('ALDONAH')) {
+        proxySpecs.push({
+          role: 'HEAVY_CRUISER',
+          shipKey: 'HEAVY_CRUISER',
+          code: 'CH',
+          name: 'Aldonah Proxy CH',
+          tierCategory: 'MEDIUM',
+          metallic: 5000,
+          organic: 1200,
+          buildTime: 35,
+          requiresTech: true,
+          techCode: 'CH',
+          proxyAllyFaction: 'ALDONAH',
+          icon: <Anchor className="w-3.5 h-3.5 text-yellow-400" />,
+          accent: '#eab308',
+        });
+      }
+      if (alliedFactions.includes('YESTIRI')) {
+        proxySpecs.push({
+          role: 'DESTROYER',
+          shipKey: 'DESTROYER',
+          code: 'DD',
+          name: 'Yestiri Proxy DD',
+          tierCategory: 'LIGHT',
+          metallic: 800,
+          organic: 230,
+          buildTime: 18,
+          requiresTech: false,
+          techCode: 'DD',
+          proxyAllyFaction: 'YESTIRI',
+          icon: <Crown className="w-3.5 h-3.5 text-purple-400" />,
+          accent: '#c084fc',
+        });
+      }
+      if (alliedFactions.includes('KOVAK')) {
+        proxySpecs.push({
+          role: 'FRIGATE',
+          shipKey: 'FRIGATE',
+          code: 'FG',
+          name: 'Kovak Proxy FG',
+          tierCategory: 'LIGHT',
+          metallic: 200,
+          organic: 45,
+          buildTime: 10,
+          requiresTech: false,
+          techCode: 'FG',
+          proxyAllyFaction: 'KOVAK',
+          icon: <Crosshair className="w-3.5 h-3.5 text-red-400" />,
+          accent: '#ef4444',
+        });
+      }
+
+      effectiveRow2Crafts = [liaalMediumSpec, liaalHeavySpec, ...proxySpecs].slice(0, 4);
+    } else if (isGarn) {
+      effectiveRow1Crafts = row1Crafts;
+      effectiveRow2Crafts = [
+        garnCruiserSpec,
+        ...row2Crafts.filter(
+          (craft) =>
+            craft.role !== 'LIGHT_CRUISER' &&
+            craft.role !== 'HEAVY_CRUISER' &&
+            craft.role !== 'CARRIER' &&
+            craft.code !== 'CV'
+        ),
       ];
     } else if (isYestiri) {
       effectiveRow1Crafts = row1Crafts
-        .filter(craft => craft.role !== 'FRIGATE')
-        .map(craft => craft.role === 'DESTROYER' ? { ...craft, requiresTech: false, techCode: undefined, techName: undefined } : craft);
+        .filter((craft) => craft.role !== 'FRIGATE')
+        .map((craft) =>
+          craft.role === 'DESTROYER'
+            ? { ...craft, requiresTech: false, techCode: undefined, techName: undefined }
+            : craft
+        );
+      effectiveRow2Crafts = [
+        ...row2Crafts.filter((craft) => craft.role !== 'CARRIER' && craft.code !== 'CV'),
+        cityShipSpec,
+      ].slice(0, 5);
+    } else if (playerFaction === 'NOVAN') {
+      effectiveRow1Crafts = row1Crafts;
+      effectiveRow2Crafts = row2Crafts.slice(0, 5);
     } else {
       effectiveRow1Crafts = row1Crafts;
+      effectiveRow2Crafts = row2Crafts.filter((craft) => craft.role !== 'CARRIER' && craft.code !== 'CV');
     }
 
     effectiveRow1Crafts.forEach((craft, idx) => {
@@ -1520,150 +1888,55 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       slots.push(renderEmptySlot(slots.length));
     }
 
-    let effectiveRow2Crafts: CraftSpec[];
-    if (isLiaal) {
-      // Liaal native warships (Medium and Heavy) + Allied Proxy Hulls
-      const alliedFactions = typeof engine.getDiplomaticAllies === 'function'
-        ? engine.getDiplomaticAllies()
-        : ['LIAAL'];
-      
-      const proxySpecs: CraftSpec[] = [];
-      if (alliedFactions.includes('GARN')) {
-        proxySpecs.push({
-          role: 'DREADNOUGHT',
-          code: 'DN',
-          name: '[GARN PROXY] Dreadnought',
-          tierCategory: 'HEAVY',
-          metallic: 25000,
-          organic: 5000,
-          buildTime: 90,
-          requiresTech: true,
-          techCode: 'DN',
-          techName: 'Garn Fortress Dreadnought Proxy Blueprint (+65% Armor, +35% Shield)',
-          icon: <Shield className="w-3.5 h-3.5 text-emerald-400" />,
-          accent: '#22c55e',
-        });
-      }
-      if (alliedFactions.includes('NOVAN')) {
-        proxySpecs.push({
-          role: 'BATTLECRUISER',
-          code: 'BC',
-          name: '[NOVAN PROXY] Battlecruiser',
-          tierCategory: 'MEDIUM',
-          metallic: 8500,
-          organic: 1800,
-          buildTime: 45,
-          requiresTech: true,
-          techCode: 'BC',
-          techName: 'Novan Republic Capital Raider Proxy Blueprint (Tactical Micro-Jump Overdrive)',
-          icon: <Zap className="w-3.5 h-3.5 text-cyan-400" />,
-          accent: '#00f0ff',
-        });
-      }
-      if (alliedFactions.includes('ALDONAH')) {
-        proxySpecs.push({
-          role: 'HEAVY_CRUISER',
-          code: 'CH',
-          name: '[ALDONAH PROXY] Heavy Cruiser',
-          tierCategory: 'MEDIUM',
-          metallic: 5000,
-          organic: 1200,
-          buildTime: 35,
-          requiresTech: true,
-          techCode: 'CH',
-          techName: 'Alondahan Monarchy Brawler Proxy Blueprint (+50% Slab Armor HP)',
-          icon: <Anchor className="w-3.5 h-3.5 text-yellow-400" />,
-          accent: '#eab308',
-        });
-      }
-      if (alliedFactions.includes('YESTIRI')) {
-        proxySpecs.push({
-          role: 'CITY_SHIP',
-          code: 'CS',
-          name: '[YESTIRI PROXY] City-Ship',
-          tierCategory: 'HEAVY',
-          metallic: 52000,
-          organic: 16000,
-          buildTime: 140,
-          requiresTech: true,
-          techCode: 'CS',
-          techName: 'Yestiri Sodality Annular Flagship Proxy Blueprint (+40% Resonant Shield)',
-          icon: <Crown className="w-3.5 h-3.5 text-purple-400" />,
-          accent: '#c084fc',
-        });
-      }
-      if (alliedFactions.includes('KOVAK')) {
-        proxySpecs.push({
-          role: 'BATTLESHIP',
-          code: 'BB',
-          name: '[KOVAK PROXY] Swarm Battleship',
-          tierCategory: 'HEAVY',
-          metallic: 7000,
-          organic: 1500,
-          buildTime: 30,
-          requiresTech: true,
-          techCode: 'BB',
-          techName: 'Kovak Enclave Mass Swarm Battleship Proxy Blueprint (50% Cost & Build Time)',
-          icon: <Crosshair className="w-3.5 h-3.5 text-red-400" />,
-          accent: '#ef4444',
-        });
-      }
-
-      effectiveRow2Crafts = [
-        liaalMediumSpec,
-        liaalHeavySpec,
-        ...proxySpecs
-      ].slice(0, 5);
-    } else if (isGarn) {
-      // Garn does not distinguish between Light and Heavy Cruisers, fielding a single consolidated Cruiser chassis
-      effectiveRow2Crafts = [
-        garnCruiserSpec,
-        ...row2Crafts.filter(craft => craft.role !== 'LIGHT_CRUISER' && craft.role !== 'HEAVY_CRUISER' && craft.role !== 'CARRIER' && craft.code !== 'CV')
-      ];
-    } else if (isYestiri) {
-      // Yestiri line combatants culminate in their ultimate unit: the City Ship
-      effectiveRow2Crafts = [
-        ...row2Crafts.filter(craft => craft.role !== 'CARRIER' && craft.code !== 'CV'),
-        cityShipSpec
-      ];
-    } else if (playerFaction === 'NOVAN') {
-      effectiveRow2Crafts = row2Crafts;
-    } else {
-      effectiveRow2Crafts = row2Crafts.filter(craft => craft.role !== 'CARRIER' && craft.code !== 'CV');
-    }
-
-    // Render Row 2: Cruisers, Battleships, Carriers, City Ship, Liaal Warships (slots 7-12)
+    // Render Row 2: Cruisers, Battleships, Carriers, City Ship, Liaal Warships (slots 7-10/11)
     effectiveRow2Crafts.forEach((craft, idx) => {
-      slots.push(renderCraftSlot(craft, 7 + idx));
+      if (7 + idx <= 11) {
+        slots.push(renderCraftSlot(craft, 7 + idx));
+      }
     });
 
-    // Slot 12 (idx 11): PROXY BUILD TOGGLE (when yard/HQ selected)
-    const proxyEnabled = selectedShip ? selectedShip.allowProxyBuild !== false : true;
-    slots[11] = renderSlot(
-      11,
-      'cmd-hq-proxy-toggle',
-      'PROXY',
-      proxyEnabled ? 'ALLOW' : 'DENY',
-      <Handshake className={`w-3.5 h-3.5 ${proxyEnabled ? 'text-emerald-400' : 'text-rose-400'}`} />,
-      () => {
-        if (selectedShip) {
-          engine.toggleShipyardProxyBuild(selectedShip.id);
-        }
-      },
-      undefined,
-      {
-        type: 'ORDER',
-        payload: {
-          code: 'CFG-PRX',
-          title: 'Allied Proxy Commission Rights',
-          description: `Allied empires (such as Liaal) ${proxyEnabled ? 'ARE' : 'ARE NOT'} permitted to proxy buy ships at this shipyard slipway. Click to toggle.`,
-        },
-      },
-      {
-        active: proxyEnabled,
-        accentColor: proxyEnabled ? '#10b981' : '#f43f5e',
+    while (slots.length < 11) {
+      slots.push(renderEmptySlot(slots.length));
+    }
+
+    // Slot 12 (idx 11): If Novan has CV (idx 12 would overwrite!), put CV on idx 11 when Novan, otherwise PROXY BUILD TOGGLE
+    if (playerFaction === 'NOVAN' && !isAlliedProxyYard) {
+      const cvSpec = row2Crafts.find((c) => c.code === 'CV');
+      if (cvSpec) {
+        slots[11] = renderCraftSlot(cvSpec, 11);
       }
-    );
+    } else {
+      const proxyEnabled = selectedShip ? selectedShip.allowProxyBuild !== false : true;
+      const canToggleOwnProxy = !isAlliedProxyYard;
+      slots[11] = renderSlot(
+        11,
+        'cmd-hq-proxy-toggle',
+        'PROXY',
+        proxyEnabled ? 'ALLOW' : 'DENY',
+        <Handshake className={`w-3.5 h-3.5 ${proxyEnabled ? 'text-emerald-400' : 'text-rose-400'}`} />,
+        () => {
+          if (selectedShip && canToggleOwnProxy) {
+            engine.toggleShipyardProxyBuild(selectedShip.id);
+          }
+        },
+        undefined,
+        {
+          type: 'ORDER',
+          payload: {
+            code: 'CFG-PRX',
+            title: 'Allied Proxy Commission Rights',
+            description: isAlliedProxyYard
+              ? `Allied ${selectedYardFaction} shipyard proxy leasing is currently ${proxyEnabled ? 'ENABLED (+10% Royalty Fee)' : 'DISABLED'}.`
+              : `Allied empires (such as Liaal) ${proxyEnabled ? 'ARE' : 'ARE NOT'} permitted to proxy buy ships at this shipyard slipway (+10% Metallic/Organic Royalty credited to your HQ). Click to toggle.`,
+          },
+        },
+        {
+          active: proxyEnabled,
+          disabled: !canToggleOwnProxy,
+          accentColor: proxyEnabled ? '#10b981' : '#f43f5e',
+        }
+      );
+    }
 
     // Slot 13 (idx 12): RALLY POINT STATUS & CLEAR
     const hasRally = Boolean(selectedShip?.rallyPoint);
@@ -1674,7 +1947,7 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
       hasRally ? `${Math.round(selectedShip!.rallyPoint!.x)},${Math.round(selectedShip!.rallyPoint!.y)}` : 'R-CLICK',
       <Flag className={`w-3.5 h-3.5 ${hasRally ? 'text-amber-400' : 'text-slate-400'}`} />,
       () => {
-        if (selectedShip) {
+        if (selectedShip && !isAlliedProxyYard) {
           if (hasRally) {
             engine.setRallyPoint(selectedShip.id, null);
           } else {
@@ -1688,13 +1961,16 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
         payload: {
           code: 'ORD-RAL',
           title: 'Tactical Fabrication Rally Point',
-          description: hasRally
+          description: isAlliedProxyYard
+            ? 'Proxy-commissioned hulls automatically transfer to Liaal ownership on launch and plot an autonomous transit vector to your Liaal Trade Nexus HQ.'
+            : hasRally
             ? `Active rally point set at [${Math.round(selectedShip!.rallyPoint!.x)}, ${Math.round(selectedShip!.rallyPoint!.y)}]. Newly constructed ships will immediately fly to this coordinate. Click to CLEAR rally point.`
             : 'No rally point designated. Right-click anywhere on the tactical canvas to plot a rally point where newly commissioned ships will automatically rally.',
         },
       },
       {
         active: hasRally,
+        disabled: isAlliedProxyYard,
         accentColor: hasRally ? '#f59e0b' : '#64748b',
       }
     );
@@ -1705,10 +1981,48 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     }
 
     // Slot 14 (idx 13):
-    // If a shipyard is directly selected, expose Super-Carrier (CVF), City Ship (CS), or Liaal Heavy (H-WS).
-    // If at HQ, provide [BACK] button to return to HQ Root.
+    // If a shipyard is directly selected, expose apex super-capital (CVF for Novan, CS for Yestiri, H-WS for Liaal) when applicable; otherwise BACK / Empty.
     if (isYardSelected) {
-      slots.push(renderCraftSlot(isLiaal ? liaalHeavySpec : isYestiri ? cityShipSpec : superCarrierSpec, 13));
+      const effectiveApexFaction = isAlliedProxyYard ? selectedYardFaction : playerFaction;
+      if (effectiveApexFaction === 'NOVAN') {
+        slots.push(
+          renderCraftSlot(
+            isAlliedProxyYard ? { ...superCarrierSpec, proxyAllyFaction: 'NOVAN' } : superCarrierSpec,
+            13
+          )
+        );
+      } else if (effectiveApexFaction === 'YESTIRI') {
+        slots.push(
+          renderCraftSlot(
+            isAlliedProxyYard ? { ...cityShipSpec, proxyAllyFaction: 'YESTIRI' } : cityShipSpec,
+            13
+          )
+        );
+      } else if (effectiveApexFaction === 'LIAAL') {
+        slots.push(renderCraftSlot(liaalHeavySpec, 13));
+      } else {
+        const proxyEnabled = selectedShip ? selectedShip.allowProxyBuild !== false : true;
+        slots.push(
+          renderSlot(
+            13,
+            'cmd-yard-slips-info',
+            `${getShipyardParallelSlots(selectedShip, engine.unlockedTechs)} SLIPS`,
+            proxyEnabled ? 'PRX ON' : 'PRX OFF',
+            <Factory className="w-3.5 h-3.5 text-cyan-400" />,
+            () => {},
+            undefined,
+            {
+              type: 'ORDER',
+              payload: {
+                code: 'SY-SLIP',
+                title: 'Parallel Fabrication Gantries',
+                description: `This shipyard operates ${getShipyardParallelSlots(selectedShip, engine.unlockedTechs)} simultaneous hull fabrication slipway(s).`,
+              },
+            },
+            { accentColor: '#38bdf8' }
+          )
+        );
+      }
     } else {
       slots.push(renderBackButton(13));
     }
@@ -1795,15 +2109,16 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
     );
 
     // Slot 3: Jump Drive ([JUMP]) - Shortcut [J]
+    const jumpDisabled = selectedShip.canFtlJump === false || Boolean(selectedShip.isStationary);
     slots.push(
       renderSlot(
         2,
         'cmd-warship-slot-jump',
         'JUMP',
-        jumpModeActive ? 'TARGET' : 'FTL DRIVE',
-        <Zap className="w-3.5 h-3.5 text-purple-400" />,
+        jumpDisabled ? 'SUBLIGHT' : jumpModeActive ? 'TARGET' : 'FTL DRIVE',
+        <Zap className={`w-3.5 h-3.5 ${jumpDisabled ? 'text-slate-600' : 'text-purple-400'}`} />,
         () => {
-          if (onToggleJumpMode) {
+          if (!jumpDisabled && onToggleJumpMode) {
             onToggleJumpMode();
           }
         },
@@ -1812,12 +2127,17 @@ export const CommandDeck: React.FC<CommandDeckProps> = ({
           type: 'ORDER',
           payload: {
             code: 'ORD-JMP',
-            title: "Micro-Jump Drive ('J')",
-            description:
-              'Engages the micro-jump spooling targeting reticle. Left-clicking valid coordinates executes the spool-up charge sequence and tactical FTL displacement.',
+            title: jumpDisabled ? 'FTL Drive Unavailable [Sublight Only]' : "Micro-Jump Drive ('J')",
+            description: jumpDisabled
+              ? 'This hull operates on sublight propulsion only (canFtlJump: false) and cannot initiate FTL micro-jumps.'
+              : 'Engages the micro-jump spooling targeting reticle. Left-clicking valid coordinates executes the spool-up charge sequence and tactical FTL displacement.',
           },
         },
-        { active: jumpModeActive, shortcut: '[J]' }
+        {
+          active: !jumpDisabled && jumpModeActive,
+          disabled: jumpDisabled,
+          shortcut: jumpDisabled ? undefined : '[J]',
+        }
       )
     );
 

@@ -47,11 +47,15 @@ export interface HqTypeDefinition {
   radius: number;                // Collision & tactical reticle radius
   dockingRadius: number;         // Craft docking / resupply perimeter
   renderedLength?: number;       // Visual scale length
-  isMobile: boolean;             // True if ship can navigate & jump
+  isMobile: boolean;             // True if ship can navigate sublight
+  canFtlJump?: boolean;          // False on starting Yestiri City-Ship HQ (sublight only)
   isRingStructure: boolean;      // True for Garn ring
   isCityShip?: boolean;          // True for Yestiri city ship
   isGarnRing?: boolean;
   isGarnLongRange?: boolean;
+  offensiveLasers?: number;
+  offensiveGrasers?: number;
+  parallelBuildSlots?: number;
 
   // Special abilities & multipliers
   refineryBonusMultiplier?: number;
@@ -236,7 +240,7 @@ export const HQ_REGISTRY: Record<HqTypeId, HqTypeDefinition> = {
     defaultFaction: 'GARN',
     classification: 'Colossal Megastructure Ring Fortress',
     description: 'Massive annular ring fortress encircling the homeworld. Ore transfer space sits as a direct function of ring size (+250km outside outer visual edge).',
-    functionsDescription: 'Annular Ring Citadel: Ore transfer space scales to ring size (+250km outside outer visual edge), 48 VLS missile tubes with infinite theater defense, ring-perimeter point-defense umbrella, and 35% heavy armor mitigation.',
+    functionsDescription: 'Annular Ring Citadel: Ore transfer space scales to ring size (+250km outside outer visual edge), 48 VLS missile tubes (Military Tier 5 unlocks radar-locked intra-system theater artillery), ring-perimeter point-defense umbrella, and 35% heavy armor mitigation.',
     oreDropOffRange: 1426.0, // Scaled dynamically to host planet (ringOuterR + 250km)
     missileLaunchers: 48,
     totalMissileSalvo: 48,
@@ -286,23 +290,26 @@ export const HQ_REGISTRY: Record<HqTypeId, HqTypeDefinition> = {
     id: 'YESTIRI_CITY_SHIP',
     name: 'Yestiri City Ship Citadel [HQ]',
     defaultFaction: 'YESTIRI',
-    classification: 'Mobile Nomadic Apex City-Ship',
-    description: 'Self-contained mobile civilization flagship capable of independent sublight transit, hyper-jump operations, and mounting mobile modular research laboratories.',
-    functionsDescription: 'Mobile Flagship (Sublight & jump-drive propulsion, mounts 3 mobile research modules, 18,000 HP resonant shields, moves ore drop-off with fleet).',
+    classification: 'Mobile Sublight Habitat Cruiser-Citadel',
+    description: 'Homeworldless nomadic sanctuary vessel with sublight-only propulsion, Battlecruiser defensive bulkheads, Heavy Cruiser armament, internal Destroyer slipway, and modular orbital lab mounts.',
+    functionsDescription: 'Sublight Mobile Flagship (No FTL jump; parks directly beside asteroid belts at T=0, builds Destroyers natively, mounts 3 research pods, 8,970 Hull / 5,880 Resonant Shield).',
     oreDropOffRange: 750.0,
-    missileLaunchers: 24,
-    totalMissileSalvo: 24,
-    missilesMax: 2500,
-    counterMissilesMax: 400,
-    hullMax: 12000.0,
-    shieldHpMax: 18000.0,
-    shieldRegen: 80.0,
-    armorMitigation: 0.10,
-    pointDefenseLasers: 14,
-    pdplaRange: 2000.0,
+    missileLaunchers: 18,
+    totalMissileSalvo: 18,
+    missilesMax: 360,
+    counterMissilesMax: 150,
+    hullMax: 8970.0,     // 7,800 BC raw * 1.15 Yestiri hull
+    shieldHpMax: 5880.0, // 4,200 BC raw * 1.40 Yestiri shield
+    shieldRegen: 65.0,
+    armorMitigation: 0.05,
+    pointDefenseLasers: 15, // 5 active PD beams
+    offensiveLasers: 8,
+    offensiveGrasers: 4,
+    pdplaRange: 1400.0,
     radius: 85.0,
     dockingRadius: 160.0,
     isMobile: true,
+    canFtlJump: false,
     isRingStructure: false,
     isCityShip: true
   },
@@ -335,24 +342,24 @@ export const HQ_REGISTRY: Record<HqTypeId, HqTypeDefinition> = {
     name: 'Kovak Rhomboid Swarm Bastion [HQ]',
     defaultFaction: 'KOVAK',
     classification: 'Angular Rhomboid Mass Fabricator',
-    description: 'Angular geometric mass-production hive station built from rugged stamped alloys, engineered for high-throughput multi-vessel staging and rapid construction.',
-    functionsDescription: 'Swarm Rapid Fabrication (-40% warship construction time, 32 rapid-cycling light missile tubes, multi-berth conveyor intake funnels).',
+    description: 'Angular geometric mass-production hive station with dual parallel escort slipways, offset by poor 0.55x fixed structural plating and weak point-defense arrays.',
+    functionsDescription: 'Dual-Slipway Swarm Hive (2 parallel ship construction slots, 20 light missile tubes, 1,100km conveyor intake; fragile 0.55x static defenses).',
     oreDropOffRange: 1100.0,
-    missileLaunchers: 32,
-    totalMissileSalvo: 32,
-    missilesMax: 3500,
-    counterMissilesMax: 500,
-    hullMax: 11000.0,
-    shieldHpMax: 6000.0,
-    shieldRegen: 20.0,
-    armorMitigation: 0.10,
-    pointDefenseLasers: 18,
-    pdplaRange: 1650.0,
+    missileLaunchers: 20,
+    totalMissileSalvo: 20,
+    missilesMax: 2000,
+    counterMissilesMax: 250,
+    hullMax: 6050.0,    // 11,000 * 0.55 fixedDefenseMult
+    shieldHpMax: 3300.0, // 6,000 * 0.55 fixedDefenseMult
+    shieldRegen: 12.0,
+    armorMitigation: 0.05,
+    pointDefenseLasers: 9, // 3 PD beams (with -25% Kovak PD accuracy)
+    pdplaRange: 1400.0,
     radius: 95.0,
     dockingRadius: 180.0,
     isMobile: false,
     isRingStructure: false,
-    shipBuildTimeDiscount: 0.40
+    parallelBuildSlots: 2
   }
 };
 
@@ -449,11 +456,16 @@ export function applyHQDefinitionToShip(
   ship.shieldRegen = def.shieldRegen;
   ship.armorMitigation = def.armorMitigation;
   ship.pointDefenseLasers = def.pointDefenseLasers;
+  ship.pdBeams = Math.max(1, Math.min(8, Math.floor(def.pointDefenseLasers / 3)));
+  ship.offensiveLasers = def.offensiveLasers ?? 8;
+  ship.offensiveGrasers = def.offensiveGrasers ?? 4;
   ship.pdplaRange = def.pdplaRange;
   ship.radius = def.radius;
   ship.dockingRadius = def.dockingRadius;
   ship.selectionRadius = Math.max(def.dockingRadius, def.radius * 1.25);
   if (def.renderedLength) ship.renderedLength = def.renderedLength;
+  ship.defeatOnDestruction = true;
+  ship.parallelBuildSlots = def.parallelBuildSlots ?? (factionId === 'KOVAK' ? 2 : 1);
 
   ship.isRingStructure = Boolean(def.isRingStructure);
   ship.isGarnRing = Boolean(def.isGarnRing);
@@ -461,6 +473,7 @@ export function applyHQDefinitionToShip(
   ship.isCityShip = Boolean(def.isCityShip);
   ship.isYestiriRing = Boolean(def.isCityShip);
   ship.isMobile = Boolean(def.isMobile);
+  ship.canFtlJump = def.canFtlJump !== undefined ? def.canFtlJump : false;
 
   // If this is an annular megastructure (e.g. Garn Ring Citadel), scale dimensions to host planet
   if (def.isRingStructure || hqTypeId === 'GARN_RING_CITADEL' || ship.isGarnRing) {
@@ -489,6 +502,7 @@ export function applyHQDefinitionToShip(
     ship.maxMountedModules = 3;
   } else {
     ship.isStationary = true;
+    ship.canFtlJump = false;
     ship.maxSpeed = 0;
     ship.cruiseSpeed = 0;
     ship.velocity = { x: 0, y: 0 };

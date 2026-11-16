@@ -27,69 +27,6 @@ export const ORE_STORAGE_PER_TRACK = 4000;
 
 export const SIMULATION_TICK_RATE = 30; // 30Hz
 
-export interface HQRefineryState {
-  hq?: {
-    oreStockpile: number;
-    refineryAccumulator?: number;
-    [key: string]: any;
-  } | null;
-  unlockedRefineryTracks?: number;
-  hqStockpiles?: {
-    metallic: number;
-    organic: number;
-    [key: string]: any;
-  };
-  maxStorageCaps?: {
-    metallic: number;
-    organic: number;
-    [key: string]: any;
-  };
-  [key: string]: any;
-}
-
-/**
- * Updates HQ Refinery processing rate with a sub-tick fractional accumulator.
- * Enforces baseline 30 Ore/s + 10 Ore/s per unlocked auxiliary refinery track.
- * Distributes processed ore 50/50 to Metallic and Organic stockpiles.
- */
-export function updateHQRefinery(state: HQRefineryState | any) {
-  const hq = state?.hq;
-  if (!hq || hq.oreStockpile <= 0) return;
-
-  // Base: 30 Ore/s + 10 Ore/s per unlocked auxiliary refinery track
-  const baseConversionRate = 30.0;
-  const bonusRate = (state.unlockedRefineryTracks || 0) * 10.0;
-  const totalRatePerSec = baseConversionRate + bonusRate;
-
-  // Calculate ore slice for this simulation tick (1/30th sec)
-  const orePerTick = totalRatePerSec / SIMULATION_TICK_RATE;
-  hq.refineryAccumulator = (hq.refineryAccumulator || 0) + orePerTick;
-
-  const wholeOreToProcess = Math.floor(hq.refineryAccumulator);
-  if (wholeOreToProcess <= 0) return;
-
-  // Clamp to available ore
-  const actualOreProcessed = Math.min(wholeOreToProcess, hq.oreStockpile);
-  hq.refineryAccumulator -= actualOreProcessed;
-  hq.oreStockpile -= actualOreProcessed;
-
-  // Distribute 50/50 to Metallic and Organic stockpiles, clamped to storage caps
-  const halfOre = actualOreProcessed / 2;
-  const maxM = state.maxStorageCaps?.metallic ?? 100000;
-  const maxO = state.maxStorageCaps?.organic ?? 100000;
-
-  if (state.hqStockpiles) {
-    state.hqStockpiles.metallic = Math.min(
-      maxM,
-      state.hqStockpiles.metallic + halfOre
-    );
-    state.hqStockpiles.organic = Math.min(
-      maxO,
-      state.hqStockpiles.organic + halfOre
-    );
-  }
-}
-
 /**
  * HQ Ore Transfer Boundaries & High-Speed Offload Pipeline
  * - R_transfer: 250 km (~120px from HQ perimeter/docking collar)

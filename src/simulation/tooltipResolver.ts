@@ -1,11 +1,22 @@
-import { StructureType, ShipEntity } from '../types';
-import { STRUCTURE_CATALOG, StructureDef } from './structures';
-import { isStructureUnlocked, calculateResearchTokens, ResearchTokens } from './researchManager';
+import { StructureType } from '../types';
+import { STRUCTURE_CATALOG } from './structures';
+import {
+  isStructureUnlocked,
+  isHullUnlocked,
+  calculateResearchTokens,
+  ResearchTokens,
+} from './researchManager';
 import {
   RESEARCH_CATALOG,
   TechNodeDefinition,
   HULL_UNLOCK_REQUIREMENTS,
 } from './researchCatalog';
+import {
+  SHIP_CONFIGS as CANONICAL_SHIP_CONFIGS,
+  getEffectiveShipCost,
+  checkFactionHullRestriction,
+} from './shipyardController';
+import { getFactionDoctrine } from './factions/factionRegistry';
 
 export interface TooltipDiagnostic {
   status: 'READY' | 'UNBUILDABLE';
@@ -22,9 +33,22 @@ export interface DiagnosticReport {
   costM: number;
   costO: number;
   costNeridium?: number;
+  buildTime?: number;
   deficitM: number;
   deficitO: number;
   deficitNeridium?: number;
+  isProxyOrder?: boolean;
+  proxyRoyaltyM?: number;
+  proxyRoyaltyO?: number;
+  specs?: {
+    hull: number;
+    shield: number;
+    tubes: number;
+    missilesMax?: number;
+    pdBeams: number;
+    speed: number;
+    range: number;
+  };
   gateType?: 'RESEARCH' | 'SLIPWAY' | 'MOORING' | 'RESOURCE' | 'READY';
   status: 'READY' | 'UNBUILDABLE';
   color: string;
@@ -71,13 +95,16 @@ export interface StructureEntity {
   supportedHulls?: string[];
   shipyardTier?: number | string;
   shipyardName?: string;
+  factionId?: string;
+  allowProxyBuild?: boolean;
   [key: string]: any;
 }
 
 export interface GameState {
   unlockedTechs?: Set<string>;
-  resources?: { metallic: number; organic: number };
-  getHQResources?: () => { metallic: number; organic: number };
+  playerFaction?: string;
+  resources?: { metallic: number; organic: number; neridium?: number };
+  getHQResources?: () => { metallic: number; organic: number; neridium?: number };
   getResearchState?: () => { completedNodes: Set<string> };
   isStructureUnlocked?: (type: StructureType) => boolean;
   isHullUnlocked?: (hullCodeOrRole: string) => boolean;
@@ -100,435 +127,55 @@ export interface ShipSpecConfig {
     hull: number;
     shield: number;
     tubes: number;
+    missilesMax?: number;
     pdBeams: number;
     speed: number;
     range: number;
   };
 }
 
+function mapCanonicalToTooltipSpec(key: string): ShipSpecConfig {
+  const c = CANONICAL_SHIP_CONFIGS[key] || CANONICAL_SHIP_CONFIGS.FRIGATE;
+  const tierLabel =
+    c.minShipyardTier === 'SY_HEAVY'
+      ? 'Heavy'
+      : c.minShipyardTier === 'SY_MEDIUM'
+      ? 'Medium or Heavy'
+      : c.minShipyardTier === 'SY_LIGHT'
+      ? 'Light'
+      : 'HQ Integrated or Light';
+  const techNode = c.techPrereqId ? RESEARCH_CATALOG[c.techPrereqId] : undefined;
+  return {
+    role: c.role,
+    code: c.code,
+    name: c.name,
+    classification: c.classification,
+    costM: c.costM,
+    costO: c.costO,
+    neridiumCost: c.neridiumCost,
+    buildTicks: c.buildTicks,
+    techPrereqId: c.techPrereqId || '',
+    techPrereqName: techNode?.name || (c.techPrereqId ? c.techPrereqId : 'Baseline Escort Clearance'),
+    requiredShipyardTier: tierLabel,
+    specs: { ...c.specs },
+  };
+}
+
 /**
- * Master Ship Specifications lookup keyed by both full naval role and shorthand tactical code.
+ * Master Ship Specifications lookup keyed by both full naval role and shorthand tactical code,
+ * derived directly from canonical SHIP_CONFIGS so UI and simulation never drift.
  */
-export const SHIP_CONFIGS: Record<string, ShipSpecConfig> = {
-  FRIGATE: {
-    role: 'FRIGATE',
-    code: 'FG',
-    name: 'Frigate',
-    classification: 'Light Escort Screen',
-    costM: 200,
-    costO: 45,
-    buildTicks: 10,
-    techPrereqId: '',
-    techPrereqName: 'Baseline Escort Clearance',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 100, shield: 360, tubes: 2, pdBeams: 1, speed: 160, range: 900 },
+export const SHIP_CONFIGS: Record<string, ShipSpecConfig> = Object.keys(CANONICAL_SHIP_CONFIGS).reduce(
+  (acc, key) => {
+    acc[key] = mapCanonicalToTooltipSpec(key);
+    return acc;
   },
-  FG: {
-    role: 'FRIGATE',
-    code: 'FG',
-    name: 'Frigate',
-    classification: 'Light Escort Screen',
-    costM: 200,
-    costO: 45,
-    buildTicks: 10,
-    techPrereqId: '',
-    techPrereqName: 'Baseline Escort Clearance',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 100, shield: 360, tubes: 2, pdBeams: 1, speed: 160, range: 900 },
-  },
-  DESTROYER: {
-    role: 'DESTROYER',
-    code: 'DD',
-    name: 'Destroyer',
-    classification: 'Guided Missile Destroyer',
-    costM: 800,
-    costO: 230,
-    buildTicks: 18,
-    techPrereqId: 'mil-t1',
-    techPrereqName: 'Destroyer Hull Authorization',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 250, shield: 700, tubes: 4, pdBeams: 1, speed: 145, range: 950 },
-  },
-  DD: {
-    role: 'DESTROYER',
-    code: 'DD',
-    name: 'Destroyer',
-    classification: 'Guided Missile Destroyer',
-    costM: 800,
-    costO: 230,
-    buildTicks: 18,
-    techPrereqId: 'mil-t1',
-    techPrereqName: 'Destroyer Hull Authorization',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 250, shield: 700, tubes: 4, pdBeams: 1, speed: 145, range: 950 },
-  },
-  LIGHT_CRUISER: {
-    role: 'LIGHT_CRUISER',
-    code: 'CL',
-    name: 'Light Cruiser',
-    classification: 'Combat Cruiser Screen',
-    costM: 2500,
-    costO: 650,
-    buildTicks: 25,
-    techPrereqId: 'mil-t2',
-    techPrereqName: 'Light Cruiser Frame Certification',
-    requiredShipyardTier: 'Light',
-    specs: { hull: 350, shield: 1000, tubes: 5, pdBeams: 2, speed: 135, range: 1000 },
-  },
-  CL: {
-    role: 'LIGHT_CRUISER',
-    code: 'CL',
-    name: 'Light Cruiser',
-    classification: 'Combat Cruiser Screen',
-    costM: 2500,
-    costO: 650,
-    buildTicks: 25,
-    techPrereqId: 'mil-t2',
-    techPrereqName: 'Light Cruiser Frame Certification',
-    requiredShipyardTier: 'Light',
-    specs: { hull: 350, shield: 1000, tubes: 5, pdBeams: 2, speed: 135, range: 1000 },
-  },
-  HEAVY_CRUISER: {
-    role: 'HEAVY_CRUISER',
-    code: 'CH',
-    name: 'Heavy Cruiser',
-    classification: 'Vanguard Strike Cruiser',
-    costM: 5000,
-    costO: 1200,
-    buildTicks: 35,
-    techPrereqId: 'mil-t4',
-    techPrereqName: 'Heavy Cruiser Structural Validation',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 500, shield: 1600, tubes: 6, pdBeams: 2, speed: 120, range: 1100 },
-  },
-  CH: {
-    role: 'HEAVY_CRUISER',
-    code: 'CH',
-    name: 'Heavy Cruiser',
-    classification: 'Vanguard Strike Cruiser',
-    costM: 5000,
-    costO: 1200,
-    buildTicks: 35,
-    techPrereqId: 'mil-t4',
-    techPrereqName: 'Heavy Cruiser Structural Validation',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 500, shield: 1600, tubes: 6, pdBeams: 2, speed: 120, range: 1100 },
-  },
-  BATTLECRUISER: {
-    role: 'BATTLECRUISER',
-    code: 'BC',
-    name: 'Battlecruiser',
-    classification: 'Capital Raider',
-    costM: 8500,
-    costO: 1800,
-    buildTicks: 45,
-    techPrereqId: 'mil-t6',
-    techPrereqName: 'Battlecruiser Line Clearance',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 700, shield: 2200, tubes: 8, pdBeams: 3, speed: 110, range: 1250 },
-  },
-  BC: {
-    role: 'BATTLECRUISER',
-    code: 'BC',
-    name: 'Battlecruiser',
-    classification: 'Capital Raider',
-    costM: 8500,
-    costO: 1800,
-    buildTicks: 45,
-    techPrereqId: 'mil-t6',
-    techPrereqName: 'Battlecruiser Line Clearance',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 700, shield: 2200, tubes: 8, pdBeams: 3, speed: 110, range: 1250 },
-  },
-  BATTLESHIP: {
-    role: 'BATTLESHIP',
-    code: 'BB',
-    name: 'Battleship',
-    classification: 'Dreadnought Line Battleship',
-    costM: 14000,
-    costO: 3000,
-    buildTicks: 60,
-    techPrereqId: 'mil-t8',
-    techPrereqName: 'Battleship Armor Citadel Blueprint',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 1100, shield: 3200, tubes: 10, pdBeams: 4, speed: 95, range: 1400 },
-  },
-  BB: {
-    role: 'BATTLESHIP',
-    code: 'BB',
-    name: 'Battleship',
-    classification: 'Dreadnought Line Battleship',
-    costM: 14000,
-    costO: 3000,
-    buildTicks: 60,
-    techPrereqId: 'mil-t8',
-    techPrereqName: 'Battleship Armor Citadel Blueprint',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 1100, shield: 3200, tubes: 10, pdBeams: 4, speed: 95, range: 1400 },
-  },
-  DREADNOUGHT: {
-    role: 'DREADNOUGHT',
-    code: 'DN',
-    name: 'Dreadnought',
-    classification: 'Supreme Flagship Citadel',
-    costM: 25000,
-    costO: 5000,
-    buildTicks: 90,
-    techPrereqId: 'mil-t10',
-    techPrereqName: 'Dreadnought Strategic Protocol',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 2000, shield: 5000, tubes: 14, pdBeams: 6, speed: 80, range: 1600 },
-  },
-  DN: {
-    role: 'DREADNOUGHT',
-    code: 'DN',
-    name: 'Dreadnought',
-    classification: 'Supreme Flagship Citadel',
-    costM: 25000,
-    costO: 5000,
-    buildTicks: 90,
-    techPrereqId: 'mil-t10',
-    techPrereqName: 'Dreadnought Strategic Protocol',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 2000, shield: 5000, tubes: 14, pdBeams: 6, speed: 80, range: 1600 },
-  },
-  CARRIER: {
-    role: 'CARRIER',
-    code: 'CV',
-    name: 'Fleet Carrier',
-    classification: 'Super-Capital Fleet Carrier',
-    costM: 28000,
-    costO: 6500,
-    buildTicks: 80,
-    techPrereqId: 'mil-t7',
-    techPrereqName: 'Fleet Carrier Aerospace Gantry',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 1800, shield: 4500, tubes: 8, pdBeams: 6, speed: 85, range: 1500 },
-  },
-  CV: {
-    role: 'CARRIER',
-    code: 'CV',
-    name: 'Fleet Carrier',
-    classification: 'Super-Capital Fleet Carrier',
-    costM: 28000,
-    costO: 6500,
-    buildTicks: 80,
-    techPrereqId: 'mil-t7',
-    techPrereqName: 'Fleet Carrier Aerospace Gantry',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 1800, shield: 4500, tubes: 8, pdBeams: 6, speed: 85, range: 1500 },
-  },
-  SUPER_CARRIER: {
-    role: 'SUPER_CARRIER',
-    code: 'CVF',
-    name: 'Super-Carrier',
-    classification: 'Apex Fleet Super-Carrier',
-    costM: 38000,
-    costO: 9000,
-    buildTicks: 110,
-    techPrereqId: 'mil-t9',
-    techPrereqName: 'Apex Super-Carrier Strategic Protocol',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 2500, shield: 6000, tubes: 10, pdBeams: 8, speed: 80, range: 1600 },
-  },
-  CVF: {
-    role: 'SUPER_CARRIER',
-    code: 'CVF',
-    name: 'Super-Carrier',
-    classification: 'Apex Fleet Super-Carrier',
-    costM: 38000,
-    costO: 9000,
-    buildTicks: 110,
-    techPrereqId: 'mil-t9',
-    techPrereqName: 'Apex Super-Carrier Strategic Protocol',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 2500, shield: 6000, tubes: 10, pdBeams: 8, speed: 80, range: 1600 },
-  },
-  CITY_SHIP: {
-    role: 'CITY_SHIP',
-    code: 'CS',
-    name: 'City Ship',
-    classification: 'Super-Capital Mobile Habitat Fortress',
-    costM: 52000,
-    costO: 16000,
-    neridiumCost: 100,
-    buildTicks: 140,
-    techPrereqId: 'mil-t10',
-    techPrereqName: 'Yestiri City Ship Genesis Blueprint',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 5000, shield: 12000, tubes: 18, pdBeams: 12, speed: 60, range: 2200 },
-  },
-  CS: {
-    role: 'CITY_SHIP',
-    code: 'CS',
-    name: 'City Ship',
-    classification: 'Super-Capital Mobile Habitat Fortress',
-    costM: 52000,
-    costO: 16000,
-    neridiumCost: 100,
-    buildTicks: 140,
-    techPrereqId: 'mil-t10',
-    techPrereqName: 'Yestiri City Ship Genesis Blueprint',
-    requiredShipyardTier: 'Heavy',
-    specs: { hull: 5000, shield: 12000, tubes: 18, pdBeams: 12, speed: 60, range: 2200 },
-  },
-  MINER: {
-    role: 'MINER',
-    code: 'MINER',
-    name: 'Prospector Miner',
-    classification: 'Autonomous Resource Harvester',
-    costM: 1500,
-    costO: 400,
-    buildTicks: 25,
-    techPrereqId: '',
-    techPrereqName: 'Baseline Resource Harvester Protocol',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 120, shield: 200, tubes: 0, pdBeams: 1, speed: 110, range: 0 },
-  },
-  MN: {
-    role: 'MINER',
-    code: 'MINER',
-    name: 'Prospector Miner',
-    classification: 'Autonomous Resource Harvester',
-    costM: 1500,
-    costO: 400,
-    buildTicks: 25,
-    techPrereqId: '',
-    techPrereqName: 'Baseline Resource Harvester Protocol',
-    requiredShipyardTier: 'HQ Integrated or Light',
-    specs: { hull: 120, shield: 200, tubes: 0, pdBeams: 1, speed: 110, range: 0 },
-  },
-  COLLIER: {
-    role: 'COLLIER',
-    code: 'COL',
-    name: 'Fleet Collier',
-    classification: 'Underway Replenishment Vessel',
-    costM: 3000,
-    costO: 800,
-    buildTicks: 22,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Logistics Collier',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 400, shield: 1200, tubes: 0, pdBeams: 2, speed: 115, range: 0 },
-  },
-  COL: {
-    role: 'COLLIER',
-    code: 'COL',
-    name: 'Fleet Collier',
-    classification: 'Underway Replenishment Vessel',
-    costM: 3000,
-    costO: 800,
-    buildTicks: 22,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Logistics Collier',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 400, shield: 1200, tubes: 0, pdBeams: 2, speed: 115, range: 0 },
-  },
-  TANKER: {
-    role: 'TANKER',
-    code: 'TNK',
-    name: 'Fuel Tanker',
-    classification: 'Hydrogen Fuel Logistics',
-    costM: 3200,
-    costO: 900,
-    buildTicks: 22,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Fuel Tanker',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 380, shield: 1100, tubes: 0, pdBeams: 2, speed: 120, range: 0 },
-  },
-  TNK: {
-    role: 'TANKER',
-    code: 'TNK',
-    name: 'Fuel Tanker',
-    classification: 'Hydrogen Fuel Logistics',
-    costM: 3200,
-    costO: 900,
-    buildTicks: 22,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Fuel Tanker',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 380, shield: 1100, tubes: 0, pdBeams: 2, speed: 120, range: 0 },
-  },
-  REPAIR: {
-    role: 'REP_SHIP',
-    code: 'REP',
-    name: 'Fleet Repair Ship',
-    classification: 'Mobile Maintenance Tender',
-    costM: 4000,
-    costO: 1200,
-    buildTicks: 28,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Auxiliary Repair Ship',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 450, shield: 1400, tubes: 0, pdBeams: 2, speed: 110, range: 0 },
-  },
-  REP: {
-    role: 'REP_SHIP',
-    code: 'REP',
-    name: 'Fleet Repair Ship',
-    classification: 'Mobile Maintenance Tender',
-    costM: 4000,
-    costO: 1200,
-    buildTicks: 28,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Auxiliary Repair Ship',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 450, shield: 1400, tubes: 0, pdBeams: 2, speed: 110, range: 0 },
-  },
-  REP_SHIP: {
-    role: 'REP_SHIP',
-    code: 'REP',
-    name: 'Fleet Repair Ship',
-    classification: 'Mobile Maintenance Tender',
-    costM: 4000,
-    costO: 1200,
-    buildTicks: 28,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Fleet Auxiliary Repair Ship',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 450, shield: 1400, tubes: 0, pdBeams: 2, speed: 110, range: 0 },
-  },
-  SCRAP: {
-    role: 'SALVAGER',
-    code: 'SCP',
-    name: 'Salvager',
-    classification: 'Combat Salvage Tender',
-    costM: 2500,
-    costO: 700,
-    buildTicks: 20,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Autonomous Salvage Tender',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 350, shield: 900, tubes: 0, pdBeams: 1, speed: 125, range: 0 },
-  },
-  SCP: {
-    role: 'SALVAGER',
-    code: 'SCP',
-    name: 'Salvager',
-    classification: 'Combat Salvage Tender',
-    costM: 2500,
-    costO: 700,
-    buildTicks: 20,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Autonomous Salvage Tender',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 350, shield: 900, tubes: 0, pdBeams: 1, speed: 125, range: 0 },
-  },
-  SALVAGER: {
-    role: 'SALVAGER',
-    code: 'SCP',
-    name: 'Salvager',
-    classification: 'Combat Salvage Tender',
-    costM: 2500,
-    costO: 700,
-    buildTicks: 20,
-    techPrereqId: 'civ-t3',
-    techPrereqName: 'Autonomous Salvage Tender',
-    requiredShipyardTier: 'Medium or Heavy',
-    specs: { hull: 350, shield: 900, tubes: 0, pdBeams: 1, speed: 125, range: 0 },
-  },
-};
+  {} as Record<string, ShipSpecConfig>
+);
+
+function formatNeridiumVal(n: number): string {
+  return n % 1 !== 0 ? n.toFixed(1) : Math.round(n).toLocaleString();
+}
 
 /**
  * Resolves current HQ stockpile quantities directly from primary simulation state.
@@ -552,8 +199,7 @@ export function getHQStockpiles(state: GameState): { metallic: number; organic: 
  */
 export function getSupportedHullsForStructure(structure?: StructureEntity | null): string[] {
   if (!structure) {
-    // Baseline HQ integrated slipway
-    return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'MINER', 'MN'];
+    return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN'];
   }
   if (Array.isArray(structure.supportedHulls) && structure.supportedHulls.length > 0) {
     return structure.supportedHulls;
@@ -561,39 +207,57 @@ export function getSupportedHullsForStructure(structure?: StructureEntity | null
 
   const role = (structure.role || structure.structureType || '').toUpperCase();
   if (role === 'HQ' || role === 'STATION' || role === 'HEADQUARTERS') {
-    return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'MINER', 'MN'];
+    if (structure.factionId === 'YESTIRI') {
+      return ['DD', 'DESTROYER', 'MINER', 'MN'];
+    }
+    if (structure.factionId === 'LIAAL') {
+      return ['L-WS', 'LIAAL_LIGHT', 'MINER', 'MN'];
+    }
+    return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN'];
   }
   if (role === 'SY_LIGHT') {
-    return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER', 'MINER', 'MN'];
+    return [
+      'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER',
+      'CR', 'CRUISER', 'GARN_CRUISER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN',
+    ];
   }
   if (role === 'SY_MEDIUM') {
     return [
-      'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER', 'MINER', 'MN',
-      'CH', 'HEAVY_CRUISER', 'BC', 'BATTLECRUISER',
-      'COL', 'COLLIER', 'TNK', 'TANKER', 'REP', 'REPAIR', 'REP_SHIP', 'SCP', 'SCRAP', 'SALVAGER'
+      'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER',
+      'CR', 'CRUISER', 'GARN_CRUISER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN',
+      'CH', 'HEAVY_CRUISER', 'M-WS', 'LIAAL_MEDIUM', 'BC', 'BATTLECRUISER', 'CVE', 'ESCORT_CARRIER',
+      'COL', 'COLLIER', 'TNK', 'TANKER', 'REP', 'REPAIR', 'REP_SHIP', 'SCP', 'SCRAP', 'SALVAGER',
     ];
   }
   if (role === 'SY_HEAVY') {
     return [
-      'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER', 'MINER', 'MN',
-      'CH', 'HEAVY_CRUISER', 'BC', 'BATTLECRUISER',
+      'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER',
+      'CR', 'CRUISER', 'GARN_CRUISER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN',
+      'CH', 'HEAVY_CRUISER', 'M-WS', 'LIAAL_MEDIUM', 'BC', 'BATTLECRUISER', 'CVE', 'ESCORT_CARRIER',
       'COL', 'COLLIER', 'TNK', 'TANKER', 'REP', 'REPAIR', 'REP_SHIP', 'SCP', 'SCRAP', 'SALVAGER',
-      'BB', 'BATTLESHIP', 'DN', 'DREADNOUGHT', 'CV', 'CARRIER', 'CVF', 'SUPER_CARRIER', 'CS', 'CITY_SHIP'
+      'BB', 'BATTLESHIP', 'DN', 'DREADNOUGHT', 'H-WS', 'LIAAL_HEAVY',
+      'CV', 'CARRIER', 'CVF', 'SUPER_CARRIER', 'CS', 'CITY_SHIP',
     ];
   }
-  return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'MINER', 'MN'];
+  return ['FG', 'FRIGATE', 'DD', 'DESTROYER', 'L-WS', 'LIAAL_LIGHT', 'MINER', 'MN'];
 }
 
 /**
  * Retrieves tech prerequisite metadata for a warship hull
  */
-export function getTechPrereqForHull(hullRoleOrCode: string): {
+export function getTechPrereqForHull(hullRoleOrCode: string, factionId?: string): {
   techId: string;
   name: string;
   branch: string;
   tier: number;
 } | null {
   const norm = String(hullRoleOrCode || '').toUpperCase().replace(/\s+/g, '_');
+  if (factionId === 'YESTIRI' && (norm === 'DESTROYER' || norm === 'DD')) {
+    return null;
+  }
+  if (factionId === 'LIAAL' && (norm === 'LIAAL_LIGHT' || norm === 'L-WS' || norm === 'L_WS')) {
+    return null;
+  }
   const techId = HULL_UNLOCK_REQUIREMENTS[norm] || SHIP_CONFIGS[norm]?.techPrereqId;
   if (!techId) return null;
   const tech = RESEARCH_CATALOG[techId];
@@ -650,7 +314,11 @@ export function getTechPrereqForStructure(structType: StructureType): {
       tier: 2,
     };
   }
-  if (structType === 'MISSILE_BATTERY' || structType === 'PD_PLATFORM') {
+  if (
+    structType === 'MISSILE_BATTERY' ||
+    structType === 'PD_PLATFORM' ||
+    structType === 'GARN_MISSILE_POD'
+  ) {
     const tech = RESEARCH_CATALOG['mil-t1-defgrid'];
     return {
       techId: 'mil-t1-defgrid',
@@ -833,11 +501,7 @@ export function resolveActionDiagnostics(
 
 /**
  * Primary diagnostic resolver for shipyard production orders.
- * Validates in strict hierarchical sequence:
- * 1. Technology Prerequisite Gate (Highest Priority)
- * 2. Slipway / Facility Tonnage Incompatibility
- * 3. Material Resource Shortfall
- * 4. Operational Ready State
+ * Computes exact faction-scaled costs, build times, magazine capacities, and Liaal 4-Rule Proxy royalties.
  */
 export function resolveShipyardDiagnostics(
   shipClass: string,
@@ -845,15 +509,16 @@ export function resolveShipyardDiagnostics(
   state: GameState
 ): DiagnosticReport {
   const normKey = String(shipClass || '').toUpperCase().replace(/\s+/g, '_');
-  const spec = SHIP_CONFIGS[normKey] || SHIP_CONFIGS[shipClass] || SHIP_CONFIGS['FRIGATE'];
-  const hqStock = getHQStockpiles(state);
-  const costM = spec.costM;
-  const costO = spec.costO;
-  const costNer = spec.neridiumCost || 0;
-  const curNer = hqStock.neridium ?? (state.resources as any)?.neridium ?? 0;
-  const deficitM = Math.max(0, costM - hqStock.metallic);
-  const deficitO = Math.max(0, costO - hqStock.organic);
-  const deficitNer = Math.max(0, costNer - curNer);
+  const playerFaction = state?.playerFaction || (state as any)?.globalState?.playerFaction || 'NOVAN';
+  const stationFaction = activeStructure?.factionId || playerFaction;
+  const isProxyOrder = Boolean(playerFaction === 'LIAAL' && stationFaction && stationFaction !== 'LIAAL');
+  const hullFaction = isProxyOrder ? stationFaction : playerFaction;
+
+  const canonicalSpec =
+    (hullFaction === 'GARN' && (normKey === 'CRUISER' || normKey === 'CR' || normKey === 'GARN_CRUISER'))
+      ? CANONICAL_SHIP_CONFIGS.GARN_CRUISER
+      : (CANONICAL_SHIP_CONFIGS[normKey] || CANONICAL_SHIP_CONFIGS[shipClass] || CANONICAL_SHIP_CONFIGS.FRIGATE);
+  const spec = SHIP_CONFIGS[normKey] || SHIP_CONFIGS[shipClass] || mapCanonicalToTooltipSpec('FRIGATE');
 
   const unlockedSet: Set<string> =
     state?.unlockedTechs instanceof Set
@@ -862,29 +527,116 @@ export function resolveShipyardDiagnostics(
       ? (state as any).getResearchState().completedNodes
       : new Set(Array.isArray(state?.unlockedTechs) ? state.unlockedTechs : []);
 
+  const effCost = getEffectiveShipCost(canonicalSpec, hullFaction, unlockedSet);
+  const proxyRoyaltyM = isProxyOrder ? Math.ceil(effCost.costM * 0.10) : 0;
+  const proxyRoyaltyO = isProxyOrder ? Math.ceil(effCost.costO * 0.10) : 0;
+  const costM = effCost.costM + proxyRoyaltyM;
+  const costO = effCost.costO + proxyRoyaltyO;
+  const costNer = effCost.neridiumCost;
+  const buildTime = effCost.buildTicks;
+
+  // Compute faction-modified preview specs so hover tooltip reflects actual spawned combat hull
+  const fMods = getFactionDoctrine(hullFaction).modifiers;
+  const isCivilian =
+    canonicalSpec.code === 'MN' ||
+    canonicalSpec.code === 'COL' ||
+    canonicalSpec.code === 'TNK' ||
+    canonicalSpec.code === 'REP' ||
+    canonicalSpec.code === 'SCP';
+  const isYestiriApex =
+    hullFaction === 'YESTIRI' &&
+    (canonicalSpec.code === 'BB' || canonicalSpec.code === 'DN' || canonicalSpec.code === 'CS');
+  const apexMult = isYestiriApex ? 1.25 : 1.0;
+  const speedMult = isCivilian ? (fMods.civilianSpeedMult ?? fMods.speedMult) : fMods.speedMult;
+
+  const resolvedSpecs = {
+    hull: Math.round(canonicalSpec.specs.hull * fMods.hullHpMult * apexMult),
+    shield: Math.round(canonicalSpec.specs.shield * fMods.shieldCapMult * apexMult),
+    tubes: canonicalSpec.specs.tubes,
+    missilesMax: canonicalSpec.specs.missilesMax,
+    pdBeams: canonicalSpec.specs.pdBeams,
+    speed: Math.round(canonicalSpec.specs.speed * speedMult),
+    range: canonicalSpec.specs.range,
+  };
+
+  const hqStock = getHQStockpiles(state);
+  const curNer = hqStock.neridium ?? (state.resources as any)?.neridium ?? 0;
+  const deficitM = Math.max(0, costM - hqStock.metallic);
+  const deficitO = Math.max(0, costO - hqStock.organic);
+  const deficitNer = Math.max(0, Math.round((costNer - curNer) * 10) / 10);
+
+  // Rule 1 for Liaal Proxy Build: Allied Shipyard must have allowProxyBuild !== false
+  if (isProxyOrder && activeStructure?.allowProxyBuild === false) {
+    return {
+      isAvailable: false,
+      statusTag: '[ALLY PROXY DENIED]',
+      statusColor: '#ff3344',
+      failureReason: `PROXY COMMISSION BLOCKED: ${activeStructure.name || stationFaction} has disabled allied slipway leasing`,
+      unlockRequirement: `Select an allied shipyard with [PROXY: ALLOW] enabled`,
+      costM,
+      costO,
+      costNeridium: costNer,
+      buildTime,
+      deficitM,
+      deficitO,
+      deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
+      gateType: 'SLIPWAY',
+      status: 'UNBUILDABLE',
+      color: '#ff3344',
+      reason: `PROXY COMMISSION BLOCKED: Allied shipyard has disabled proxy construction`,
+    };
+  }
+
+  // Faction hull restriction check
+  const restrictionErr = checkFactionHullRestriction(canonicalSpec, hullFaction, isProxyOrder);
+  if (restrictionErr) {
+    return {
+      isAvailable: false,
+      statusTag: '[DOCTRINE RESTRICTED]',
+      statusColor: '#ff3344',
+      failureReason: restrictionErr,
+      unlockRequirement:
+        playerFaction === 'LIAAL'
+          ? 'Select an Allied Shipyard on the tactical map to Proxy-Commission non-Liaal frontline hulls'
+          : 'This hull class is exclusive to another sovereign naval doctrine',
+      costM,
+      costO,
+      costNeridium: costNer,
+      buildTime,
+      deficitM,
+      deficitO,
+      deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
+      gateType: 'RESEARCH',
+      status: 'UNBUILDABLE',
+      color: '#ff3344',
+      reason: restrictionErr,
+    };
+  }
+
   // Determine required shipyard tier name
   const reqTierName =
-    spec.code === 'BB' ||
-    spec.code === 'DN' ||
-    spec.code === 'CV' ||
-    spec.code === 'CVF' ||
-    spec.code === 'CS' ||
-    spec.role === 'BATTLESHIP' ||
-    spec.role === 'DREADNOUGHT' ||
-    spec.role === 'CARRIER' ||
-    spec.role === 'SUPER_CARRIER' ||
-    spec.role === 'CITY_SHIP'
+    canonicalSpec.minShipyardTier === 'SY_HEAVY'
       ? 'Heavy'
-      : spec.code === 'CL' || spec.role === 'LIGHT_CRUISER'
+      : canonicalSpec.minShipyardTier === 'SY_MEDIUM'
+      ? 'Medium'
+      : canonicalSpec.minShipyardTier === 'SY_LIGHT'
       ? 'Light'
-      : 'Medium';
+      : 'HQ Integrated';
 
   const supported =
     activeStructure?.supportedHulls ?? getSupportedHullsForStructure(activeStructure);
   const isSupported =
     supported.includes(shipClass) ||
-    supported.includes(spec.code) ||
-    supported.includes(spec.role) ||
+    supported.includes(canonicalSpec.code) ||
+    supported.includes(canonicalSpec.role) ||
     supported.includes(normKey);
 
   const isDedicatedYard =
@@ -896,31 +648,48 @@ export function resolveShipyardDiagnostics(
       (activeStructure as any).structureType === 'SY_MEDIUM' ||
       (activeStructure as any).structureType === 'SY_HEAVY');
 
-  // If a dedicated shipyard is selected and physically lacks the slipway for this hull class,
-  // slipway deficit is the immediate physical blocker for the facility.
   if (isDedicatedYard && !isSupported) {
     return {
       isAvailable: false,
       statusTag: '[INCOMPATIBLE SLIPWAY]',
       statusColor: '#ffaa00',
-      failureReason: `SLIPWAY DEFICIT: ${spec.name} requires a ${reqTierName} Shipyard`,
+      failureReason: `SLIPWAY DEFICIT: ${canonicalSpec.name} requires a ${reqTierName} Shipyard`,
       unlockRequirement: `Deploy a ${reqTierName} Shipyard scaffold using the Builder or HQ Domestic Structures menu`,
       costM,
       costO,
+      costNeridium: costNer,
+      buildTime,
       deficitM,
       deficitO,
+      deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
       gateType: 'SLIPWAY',
       status: 'UNBUILDABLE',
       color: '#ffaa00',
-      reason: `SLIPWAY DEFICIT: ${spec.name} requires a ${reqTierName} Shipyard`,
+      reason: `SLIPWAY DEFICIT: ${canonicalSpec.name} requires a ${reqTierName} Shipyard`,
     };
   }
 
   // 1. Technology Prerequisite Gate
-  const techMeta = getTechPrereqForHull(spec.role || normKey);
-  const techId = techMeta?.techId || spec.techPrereqId;
+  const alliedFactions =
+    typeof (state as any)?.getDiplomaticAllies === 'function'
+      ? (state as any).getDiplomaticAllies()
+      : undefined;
+  const hullUnlocked = isProxyOrder
+    ? isHullUnlocked(canonicalSpec.code, unlockedSet, hullFaction) ||
+      canonicalSpec.code === 'FG' ||
+      canonicalSpec.code === 'DD' ||
+      canonicalSpec.code === 'CL' ||
+      canonicalSpec.code === 'CR'
+    : isHullUnlocked(canonicalSpec.code, unlockedSet, hullFaction, alliedFactions);
 
-  if (techId && !unlockedSet.has(techId)) {
+  const techMeta = getTechPrereqForHull(canonicalSpec.role || normKey, hullFaction);
+  const techId = techMeta?.techId || canonicalSpec.techPrereqId;
+
+  if (!hullUnlocked && techId && !unlockedSet.has(techId)) {
     const tech = RESEARCH_CATALOG[techId];
     const techName = tech?.name || techMeta?.name || spec.techPrereqName || techId;
     const branchRaw = tech?.branch || techMeta?.branch || 'MILITARY';
@@ -936,8 +705,15 @@ export function resolveShipyardDiagnostics(
       unlockRequirement: `Construct ${tier} ${branch} Research Labs and research ${techName} in Archives [R]`,
       costM,
       costO,
+      costNeridium: costNer,
+      buildTime,
       deficitM,
       deficitO,
+      deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
       gateType: 'RESEARCH',
       status: 'UNBUILDABLE',
       color: '#ff3344',
@@ -951,16 +727,23 @@ export function resolveShipyardDiagnostics(
       isAvailable: false,
       statusTag: '[INCOMPATIBLE SLIPWAY]',
       statusColor: '#ffaa00',
-      failureReason: `SLIPWAY DEFICIT: ${spec.name} requires a ${reqTierName} Shipyard`,
+      failureReason: `SLIPWAY DEFICIT: ${canonicalSpec.name} requires a ${reqTierName} Shipyard`,
       unlockRequirement: `Deploy a ${reqTierName} Shipyard scaffold using the Builder or HQ Domestic Structures menu`,
       costM,
       costO,
+      costNeridium: costNer,
+      buildTime,
       deficitM,
       deficitO,
+      deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
       gateType: 'SLIPWAY',
       status: 'UNBUILDABLE',
       color: '#ffaa00',
-      reason: `SLIPWAY DEFICIT: ${spec.name} requires a ${reqTierName} Shipyard`,
+      reason: `SLIPWAY DEFICIT: ${canonicalSpec.name} requires a ${reqTierName} Shipyard`,
     };
   }
 
@@ -976,9 +759,14 @@ export function resolveShipyardDiagnostics(
       costM,
       costO,
       costNeridium: costNer,
+      buildTime,
       deficitM,
       deficitO,
       deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
       gateType: 'RESOURCE',
       status: 'UNBUILDABLE',
       color: '#ff6644',
@@ -991,39 +779,52 @@ export function resolveShipyardDiagnostics(
       isAvailable: false,
       statusTag: '[INSUFFICIENT NERIDIUM]',
       statusColor: '#c084fc',
-      failureReason: `NERIDIUM DEFICIT: Requires ${costNer} Neridium (${Math.round(curNer)} available)`,
+      failureReason: `NERIDIUM DEFICIT: Requires ${formatNeridiumVal(costNer)} Neridium (${formatNeridiumVal(curNer)} available)`,
       unlockRequirement:
         'Refine raw ore at HQ Refinery tracks to yield rare Neridium byproducts (1 per 5,000 ore)',
       costM,
       costO,
       costNeridium: costNer,
+      buildTime,
       deficitM: 0,
       deficitO: 0,
       deficitNeridium: deficitNer,
+      isProxyOrder,
+      proxyRoyaltyM,
+      proxyRoyaltyO,
+      specs: resolvedSpecs,
       gateType: 'RESOURCE',
       status: 'UNBUILDABLE',
       color: '#c084fc',
-      reason: `NERIDIUM DEFICIT: Requires ${costNer} Neridium (${Math.round(curNer)} available)`,
+      reason: `NERIDIUM DEFICIT: Requires ${formatNeridiumVal(costNer)} Neridium (${formatNeridiumVal(curNer)} available)`,
     };
   }
 
   // 4. Operational Ready State
+  const royaltyNote = isProxyOrder
+    ? ` (includes +10% Ally Royalty: +${proxyRoyaltyM}M/+${proxyRoyaltyO}O)`
+    : '';
   return {
     isAvailable: true,
-    statusTag: '[READY TO CONSTRUCT]',
+    statusTag: isProxyOrder ? '[READY — PROXY LEASE]' : '[READY TO CONSTRUCT]',
     statusColor: '#00ff88',
     failureReason: null,
     unlockRequirement: null,
     costM,
     costO,
     costNeridium: costNer,
+    buildTime,
     deficitM: 0,
     deficitO: 0,
     deficitNeridium: 0,
+    isProxyOrder,
+    proxyRoyaltyM,
+    proxyRoyaltyO,
+    specs: resolvedSpecs,
     gateType: 'READY',
     status: 'READY',
     color: '#00ff88',
-    reason: `CLICK TO COMMIT: -${costM.toLocaleString()} Metallic / -${costO.toLocaleString()} Organic${costNer > 0 ? ` / -${costNer} Neridium` : ''}`,
+    reason: `CLICK TO COMMIT: -${costM.toLocaleString()} Metallic / -${costO.toLocaleString()} Organic${costNer > 0 ? ` / -${formatNeridiumVal(costNer)} Neridium` : ''}${royaltyNote}`,
   };
 }
 
@@ -1066,10 +867,15 @@ export const CODE_TO_STRUCTURE_TYPE: Record<string, StructureType> = {
   'POST-L': 'POST_SENSOR_LG',
   'POST_SENSOR_LG': 'POST_SENSOR_LG',
   'MSB': 'MISSILE_BATTERY',
+  'MSL_BAT': 'MISSILE_BATTERY',
   'MISSILE_BATTERY': 'MISSILE_BATTERY',
   'PDP': 'PD_PLATFORM',
+  'PD_PLAT': 'PD_PLATFORM',
   'PD_PLATFORM': 'PD_PLATFORM',
+  'SDMP': 'GARN_MISSILE_POD',
+  'GARN_MISSILE_POD': 'GARN_MISSILE_POD',
   'RPB': 'REPAIR_BAY',
+  'REP_BAY': 'REPAIR_BAY',
   'REPAIR_BAY': 'REPAIR_BAY',
   'BAS': 'BASTION',
   'BASTION': 'BASTION',

@@ -1,5 +1,6 @@
-import { ShipEntity, StructureType, Vec2D, RockyPlanet, GasGiant } from '../types';
+import { ShipEntity, StructureType, Vec2D, RockyPlanet, GasGiant, FactionId } from '../types';
 import { RESEARCH_STATION_COSTS } from './structureTypes';
+import { getFactionDoctrine } from './factions/factionRegistry';
 
 export { RESEARCH_STATION_COSTS };
 
@@ -308,7 +309,7 @@ export const STRUCTURE_CATALOG: Record<StructureType, StructureDef> = {
     shieldHpMax: 18000,
     radius: 34,
     description: 'Stationary deep-space theater defense bastion mounting a 64-tube vertical launch array.',
-    trait: 'Infinite-range radar-guided missile bombardment across the star system. Firing requires active target radar lock (cannot target passive contacts). Long-range salvos (>8,500 km) suffer a 5% hit clamp.',
+    trait: 'Tech-gated intra-system missile bombardment (Military Tier 5). Requires continuous allied active radar lock (self-destructs if lock lost). 95% accuracy up to 8,000,000 km, decaying to 5% at extreme cross-system range.',
     missileInventory: 2500,
     missileTubes: 64,
     salvoCooldownSeconds: 12.0,
@@ -343,33 +344,45 @@ export function createGhostStructureEntity(
   pos: Vec2D,
   hostPlanet: RockyPlanet | GasGiant | { id: string; name: string; pos: Vec2D; type?: string },
   builderId: string,
-  index: number = 1
+  index: number = 1,
+  factionId: FactionId = 'NOVAN'
 ): ShipEntity {
   const def = STRUCTURE_CATALOG[type] || STRUCTURE_CATALOG.SY_LIGHT;
   const structId = `struct-${type.toLowerCase()}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+  const fMods = getFactionDoctrine(factionId).modifiers;
+  const fixedMult = fMods.fixedDefenseMult ?? 1.0;
+  const scaledHullMax = Math.max(100, Math.round(def.hullMax * fixedMult));
+  const scaledShieldMax = Math.max(50, Math.round(def.shieldHpMax * fixedMult));
 
   const isShipyard =
     type === 'SY_LIGHT' ||
     type === 'SY_MEDIUM' ||
     type === 'SY_HEAVY';
 
+  const isGarnPod = type === 'GARN_MISSILE_POD';
   const isMissileBattery = type === 'MISSILE_BATTERY' || type === 'BASTION';
   const isPdPlatform = type === 'PD_PLATFORM' || type === 'BASTION';
 
-  // Base range calculations
-  const baseMissileRange = 850.0;
+  // Base range calculations (canonical 2,400 local world units before Garn Tier 5 unlock)
+  const baseMissileRange = 2400.0;
   const missileRange = isMissileBattery ? baseMissileRange * 1.15 : baseMissileRange;
-  const pdplaRange = isPdPlatform ? 65.0 * 1.5 : 65.0; // +50% PD envelope
+  const pdplaRange = (isPdPlatform ? 130.0 * 1.5 : 130.0) * (fMods.pdRangeMult ?? 1.0);
+
+  const missilesCap = isGarnPod ? (def.missileInventory ?? 2500) : isMissileBattery ? 500 : 60;
+  const tubesCount = isGarnPod ? (def.missileTubes ?? 64) : isMissileBattery ? 10 : 4;
 
   const entity: ShipEntity = {
     id: structId,
     name: `${def.name}-${index}`,
     faction: 'FRIENDLY',
+    factionId,
     role: type as any,
     structureType: type,
     radius: def.radius,
     isStationary: true,
     isStructure: true,
+    isGarnLongRange: Boolean(def.isGarnLongRange || isGarnPod),
     pos: { ...pos },
     velocity: { x: 0, y: 0 },
     heading: 0,
@@ -417,9 +430,14 @@ export function createGhostStructureEntity(
     fuelReserveRule: 0.1,
 
     // Combat & Weaponry
-    missilesMax: isMissileBattery ? 500 : 60,
-    missiles: isMissileBattery ? 500 : 60,
-    missileTubes: isMissileBattery ? 10 : 4,
+    missilesMax: missilesCap,
+    missiles: missilesCap,
+    missileTubes: tubesCount,
+    bowMissileTubes: isGarnPod ? tubesCount : undefined,
+    totalMissileSalvo: tubesCount,
+    baseSalvoCooldownTicks: isGarnPod ? Math.round((def.salvoCooldownSeconds ?? 12.0) * 30) : 75,
+    salvoCooldownTicksRemaining: 0,
+    warheadClass: isGarnPod ? 'HEAVY' : 'MEDIUM',
     missileCooldown: 0.0,
     missileRange,
 
@@ -428,8 +446,8 @@ export function createGhostStructureEntity(
     counterMissilesPerSalvo: isPdPlatform ? 15 : 2,
     counterMissileCooldown: 0.0,
 
-    combatStance: 'DEFENSIVE',
-    autoFire: isMissileBattery || isPdPlatform,
+    combatStance: isGarnPod ? 'AGGRESSIVE' : 'DEFENSIVE',
+    autoFire: isGarnPod || isMissileBattery || isPdPlatform,
     ewarJammingRating: 0.15,
 
     // Point Defense
@@ -442,18 +460,19 @@ export function createGhostStructureEntity(
     pdplaBeamHit: true,
 
     // Defenses & Durability
-    shieldHpMax: def.shieldHpMax,
-    shieldHp: def.shieldHpMax,
+    shieldHpMax: scaledShieldMax,
+    shieldHp: scaledShieldMax,
     shieldHeat: 0.0,
     shieldHeatMax: 100.0,
     shieldOverheated: false,
     shieldCooldownTimer: 0.0,
 
-    hullMax: def.hullMax,
-    hullHp: def.hullMax,
-    maxRepairableHull: def.hullMax,
-    crippleBarMax: def.hullMax * 0.8,
-    crippleBar: def.hullMax * 0.8,
+    hullMax: scaledHullMax,
+    hullHp: scaledHullMax,
+    maxRepairableHull: scaledHullMax,
+    crippleBarMax: Math.round(scaledHullMax * 0.8),
+    crippleBar: Math.round(scaledHullMax * 0.8),
+    armorMitigation: fMods.armorMitigationBonus ?? 0,
     hullState: 'OPERATIONAL',
     permanentFrameBuckled: false,
 
@@ -463,6 +482,7 @@ export function createGhostStructureEntity(
 
     // Shipyard & Logistics
     productionQueue: isShipyard ? [] : undefined,
+    allowProxyBuild: isShipyard ? true : undefined,
     dockingRadius: def.dockingRadius || 60.0,
 
     // Planetary Gravity Well reference

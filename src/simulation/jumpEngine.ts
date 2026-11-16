@@ -78,8 +78,20 @@ export function auditJumpViability(
   const jumpDist = Math.hypot(targetPos.x - ship.pos.x, targetPos.y - ship.pos.y);
   const fuelCost = calculateJumpCost(ship.pos, targetPos, systemDiameter);
 
+  if (ship.canFtlJump === false) {
+    return {
+      valid: false,
+      reason: 'Sublight-only Mobile HQ (FTL jump requires constructed Tier 10 City-Ship)',
+      fuelCost,
+      jumpDist,
+    };
+  }
+
   const canJumpStationary = ship.isCityShip || ship.role === 'CITY_SHIP' || (ship.role === 'HQ' && (ship.isYestiriRing || ship.factionId === 'YESTIRI' || ship.isCityShip));
-  if (!ship || ship.hullState !== 'OPERATIONAL' || (ship.isStationary && !canJumpStationary)) {
+  if (!ship || ship.hullState !== 'DESTROYED' && ship.hullState !== 'OPERATIONAL' || (ship.isStationary && !canJumpStationary)) {
+    return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist };
+  }
+  if (ship.hullState !== 'OPERATIONAL') {
     return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist };
   }
 

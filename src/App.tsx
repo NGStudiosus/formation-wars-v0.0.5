@@ -7,7 +7,6 @@ import { InfoStreamPanel } from './components/InfoStreamPanel';
 import { FleetRibbon } from './components/FleetRibbon';
 import { LowerCommandDeck } from './components/LowerCommandDeck';
 import { TestBenchModal } from './components/TestBenchModal';
-import { CodeInspectorModal } from './components/CodeInspectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { ResearchModal } from './components/ResearchModal';
 import { ResearchErrorBoundary } from './components/ResearchErrorBoundary';
@@ -39,12 +38,24 @@ export default function App() {
   const [jumpModeActive, setJumpModeActive] = useState(false);
   const [buildStructureType, setBuildStructureType] = useState<StructureType | null>(null);
   const [isTestBenchOpen, setIsTestBenchOpen] = useState(false);
-  const [isCodeInspectorOpen, setIsCodeInspectorOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isResearchModalOpen, setIsResearchModalOpen] = useState(false);
   const [isDiplomacyOpen, setIsDiplomacyOpen] = useState(false);
   const [, setFrameTrigger] = useState(0);
+  const [outcomeDismissed, setOutcomeDismissed] = useState(false);
   const wasPausedBeforeResearchRef = useRef(false);
+
+  // Sync VICTORY / DEFEAT gameStatus transitions from HQ Siege & Elimination in SimulationEngine
+  useEffect(() => {
+    const engine = engineRef.current;
+    const unsub = engine.subscribeTick(() => {
+      const engStatus = engine.gameStatus as GameStatus | undefined;
+      if ((engStatus === 'VICTORY' || engStatus === 'DEFEAT') && engStatus !== gameStatus) {
+        setGameStatus(engStatus);
+      }
+    });
+    return () => unsub();
+  }, [gameStatus]);
 
   const handleOpenDiplomacy = useCallback(() => {
     setIsDiplomacyOpen(true);
@@ -113,7 +124,11 @@ export default function App() {
     }
     setSelectedShipIds(ids);
     engineRef.current.selectedShipIds = [...ids];
-    const operational = engineRef.current.ships.filter((s) => ids.includes(s.id));
+    const operational: typeof engineRef.current.ships = [];
+    for (let i = 0; i < ids.length; i++) {
+      const s = engineRef.current.getShipById(ids[i]);
+      if (s) operational.push(s);
+    }
     const flagship = determineFlagship(operational);
     const primaryId = flagship ? flagship.id : ids[0];
     engineRef.current.selectedShipId = primaryId;
@@ -153,6 +168,7 @@ export default function App() {
     engine.selectedShipIds = firstId ? [firstId] : [];
 
     setGameStatus('ACTIVE');
+    setOutcomeDismissed(false);
     globalState.gameStatus = 'ACTIVE';
     engine.gameStatus = 'ACTIVE';
   }, []);
@@ -161,6 +177,7 @@ export default function App() {
     engineRef.current.gameStatus = 'SETUP';
     globalState.gameStatus = 'SETUP';
     setGameStatus('SETUP');
+    setOutcomeDismissed(false);
     engineRef.current.resetToScenario(currentScenario);
     const firstId = currentScenario.ships[0]?.id || null;
     setSelectedShipId(firstId);
@@ -174,7 +191,7 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (gameStatus === 'SETUP') return;
-      if (isTestBenchOpen || isCodeInspectorOpen || isSettingsOpen) return;
+      if (isTestBenchOpen || isSettingsOpen || isDiplomacyOpen) return;
       // Skip if typing in an input
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
 
@@ -207,7 +224,14 @@ export default function App() {
           }
         }
       } else if (key === 'd') {
-        if (ship && ship.role !== 'MINER') engine.setCombatStance(ship.id, 'DEFENSIVE');
+        if (e.shiftKey) {
+          if (ship && ship.role !== 'MINER') engine.setCombatStance(ship.id, 'DEFENSIVE');
+        } else {
+          // Toggle Diplomacy Matrix Modal [D]
+          e.preventDefault();
+          handleToggleDiplomacy();
+          return;
+        }
       } else if (key === 'a') {
         if (ship && ship.role !== 'MINER') {
           const current = ship.combatStance || 'DEFENSIVE';
@@ -245,24 +269,15 @@ export default function App() {
         e.preventDefault();
         handleToggleResearchModal();
         return;
-      } else if (key === 'd') {
-        // Toggle Diplomacy Modal [D]
-        e.preventDefault();
-        handleToggleDiplomacy();
-        return;
       } else if (key === 'c') {
         // E-War / Jamming Chaff
         engine.toggleFms();
       } else if (key === 'j') {
-        // Toggle Subspace Jump Targeting Mode
-        if (ship && ship.faction === 'FRIENDLY') {
+        // Toggle Subspace Jump Targeting Mode (guard sublight-only hulls like starting Yestiri HQ)
+        if (ship && ship.faction === 'FRIENDLY' && ship.canFtlJump !== false && !ship.isStationary) {
           setJumpModeActive((prev) => !prev);
           setMoveModeActive(false);
         }
-      } else if (key === 'h') {
-        engine.fireEnemySalvo();
-      } else if (key === 'g') {
-        engine.toggleJumpGate();
       } else if (key === 'escape') {
         if (isResearchModalOpen) {
           handleCloseResearchModal();
@@ -301,14 +316,16 @@ export default function App() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    gameStatus,
     isTestBenchOpen,
-    isCodeInspectorOpen,
     isSettingsOpen,
     isResearchModalOpen,
+    isDiplomacyOpen,
     handleSelectShip,
     handleSelectShips,
     handleToggleResearchModal,
     handleCloseResearchModal,
+    handleToggleDiplomacy,
     jumpModeActive,
     moveModeActive,
     buildStructureType,
@@ -346,7 +363,6 @@ export default function App() {
       <UpperSystemBar
         engine={engineRef.current}
         onOpenTestBench={() => setIsTestBenchOpen(true)}
-        onOpenCodeInspector={() => setIsCodeInspectorOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenResearchModal={handleOpenResearchModal}
         onOpenDiplomacy={handleOpenDiplomacy}
@@ -402,12 +418,6 @@ export default function App() {
         onLoadScenario={handleLoadScenario}
       />
 
-      {/* Code & UE5 Schemas Inspector */}
-      <CodeInspectorModal
-        isOpen={isCodeInspectorOpen}
-        onClose={() => setIsCodeInspectorOpen(false)}
-      />
-
       {/* System Settings & Display Scaling Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
@@ -429,6 +439,57 @@ export default function App() {
         onClose={handleCloseDiplomacy}
         engine={engineRef.current}
       />
+
+      {/* Sovereign HQ Siege Victory / Defeat Modal */}
+      {(gameStatus === 'VICTORY' || gameStatus === 'DEFEAT') && !outcomeDismissed && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 backdrop-blur-sm font-mono">
+          <div
+            className={`w-[440px] max-w-[92vw] rounded-xl border p-6 shadow-2xl text-center ${
+              gameStatus === 'VICTORY'
+                ? 'bg-slate-950/95 border-emerald-500/70'
+                : 'bg-slate-950/95 border-rose-500/70'
+            }`}
+          >
+            <div
+              className={`text-xs font-bold tracking-[0.25em] uppercase mb-1 ${
+                gameStatus === 'VICTORY' ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {gameStatus === 'VICTORY' ? 'Sector Supremacy Achieved' : 'Sovereign Command Lost'}
+            </div>
+            <h2
+              className={`text-3xl font-black tracking-wider mb-3 ${
+                gameStatus === 'VICTORY' ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {gameStatus}
+            </h2>
+            <p className="text-xs text-slate-300 leading-relaxed mb-5">
+              {gameStatus === 'VICTORY'
+                ? 'All rival sovereign Headquarters Citadels across the sector have been destroyed.'
+                : 'Your sovereign Headquarters has fallen in combat. Sector command authority is terminated.'}
+            </p>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                onClick={() => setOutcomeDismissed(true)}
+                className="px-4 py-2 rounded border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-bold cursor-pointer transition"
+              >
+                CONTINUE OBSERVING
+              </button>
+              <button
+                onClick={handleResetScenario}
+                className={`px-4 py-2 rounded border text-xs font-bold cursor-pointer transition ${
+                  gameStatus === 'VICTORY'
+                    ? 'border-emerald-500 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-200'
+                    : 'border-rose-500 bg-rose-950/80 hover:bg-rose-900 text-rose-200'
+                }`}
+              >
+                NEW CAMPAIGN
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* New Campaign Sector Commission Setup Modal */}
       {gameStatus === 'SETUP' && (

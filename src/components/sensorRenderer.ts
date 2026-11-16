@@ -4,8 +4,9 @@ import {
   calculateEffectiveTacticalRanges,
   EffectiveTacticalRanges,
   TacticalRangeModifiers,
+  getBaseRadarRadius,
+  calculateEntitySensors,
 } from '../simulation/sensorController';
-import { getBaseRadarRadius, calculateEntitySensors } from '../simulation/sensors';
 import { renderFogOfWarContactBlip, renderAllActiveBlips } from './fogOfWarRenderer';
 
 export { renderFogOfWarContactBlip, renderAllActiveBlips };

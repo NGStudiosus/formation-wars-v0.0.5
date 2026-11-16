@@ -60,9 +60,9 @@ export interface ShipyardStructureDefinition {
  * Three distinct orbital shipyard slipways (Light, Medium, Heavy)
  */
 export const SHIPYARD_CAPABILITIES = {
-  SY_LIGHT: ['MINER', 'MN', 'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER'],
-  SY_MEDIUM: ['CH', 'HEAVY_CRUISER', 'BC', 'BATTLECRUISER', 'REP_SHIP', 'REPAIR', 'REP', 'COLLIER', 'COL', 'TANKER', 'TNK', 'SALVAGER', 'SCRAP', 'SCP'],
-  SY_HEAVY: ['BB', 'BATTLESHIP', 'DN', 'DREADNOUGHT', 'CVE', 'CV', 'CARRIER', 'CVF', 'SUPER_CARRIER', 'CS', 'CITY_SHIP'],
+  SY_LIGHT: ['MINER', 'MN', 'FG', 'FRIGATE', 'DD', 'DESTROYER', 'CL', 'LIGHT_CRUISER', 'CR', 'CRUISER', 'GARN_CRUISER', 'L-WS', 'L_WS', 'LIAAL_LIGHT'],
+  SY_MEDIUM: ['CH', 'HEAVY_CRUISER', 'CR', 'CRUISER', 'GARN_CRUISER', 'BC', 'BATTLECRUISER', 'REP_SHIP', 'REPAIR', 'REP', 'COLLIER', 'COL', 'TANKER', 'TNK', 'SALVAGER', 'SCRAP', 'SCP', 'M-WS', 'M_WS', 'LIAAL_MEDIUM'],
+  SY_HEAVY: ['BB', 'BATTLESHIP', 'DN', 'DREADNOUGHT', 'CVE', 'CV', 'CARRIER', 'CVF', 'SUPER_CARRIER', 'CS', 'CITY_SHIP', 'H-WS', 'H_WS', 'LIAAL_HEAVY'],
 } as const;
 
 export const SHIPYARD_DEFINITIONS: Record<
@@ -79,10 +79,10 @@ export const SHIPYARD_DEFINITIONS: Record<
     hullMax: 4000,
     shieldHpMax: 3000,
     description: 'Light orbital slipway for escorts, light cruisers, and autonomous miners.',
-    trait: 'Constructs Frigate (FG), Destroyer (DD), Light Cruiser (CL), Autonomous Miner (MINER).',
+    trait: 'Constructs Frigate (FG), Destroyer (DD), Light/Garn Cruiser (CL/CR), Liaal Light Warship (L-WS), Autonomous Miner (MINER).',
     radius: 13,
     dockingRadius: 75,
-    supportedHulls: ['FG', 'DD', 'CL', 'MINER', 'MN', 'FRIGATE', 'DESTROYER', 'LIGHT_CRUISER'],
+    supportedHulls: ['FG', 'DD', 'CL', 'CR', 'CRUISER', 'GARN_CRUISER', 'L-WS', 'L_WS', 'LIAAL_LIGHT', 'MINER', 'MN', 'FRIGATE', 'DESTROYER', 'LIGHT_CRUISER'],
   },
   SY_MEDIUM: {
     type: 'SY_MEDIUM',
@@ -95,10 +95,10 @@ export const SHIPYARD_DEFINITIONS: Record<
     hullMax: 7500,
     shieldHpMax: 5000,
     description: 'Medium orbital slipway for capital cruisers and fleet logistics vessels.',
-    trait: 'Constructs Heavy Cruiser (CH), Battlecruiser (BC), Fleet Repair Ship (REP_SHIP), Fleet Collier (COLLIER), Fuel Tanker (TANKER), Salvager (SALVAGER).',
+    trait: 'Constructs Heavy Cruiser (CH), Battlecruiser (BC), Liaal Medium Warship (M-WS), and Fleet Logistics Tenders.',
     radius: 21,
     dockingRadius: 95,
-    supportedHulls: ['CH', 'BC', 'REP_SHIP', 'REP', 'COLLIER', 'COL', 'TANKER', 'TNK', 'SALVAGER', 'SCP', 'HEAVY_CRUISER', 'BATTLECRUISER', 'REPAIR', 'SCRAP'],
+    supportedHulls: ['CH', 'CR', 'CRUISER', 'GARN_CRUISER', 'BC', 'M-WS', 'M_WS', 'LIAAL_MEDIUM', 'REP_SHIP', 'REP', 'COLLIER', 'COL', 'TANKER', 'TNK', 'SALVAGER', 'SCP', 'HEAVY_CRUISER', 'BATTLECRUISER', 'REPAIR', 'SCRAP'],
   },
   SY_HEAVY: {
     type: 'SY_HEAVY',
@@ -111,10 +111,10 @@ export const SHIPYARD_DEFINITIONS: Record<
     hullMax: 15000,
     shieldHpMax: 10000,
     description: 'Super-heavy orbital drydock for line battleships, dreadnoughts, and super-capital carriers.',
-    trait: 'Constructs Battleship (BB), Dreadnought (DN), Super-Capital Carriers (CV, CVF), and Yestiri City Ship (CS).',
+    trait: 'Constructs Battleship (BB), Dreadnought (DN), Liaal Heavy Warship (H-WS), Super-Capital Carriers (CV, CVF), and Yestiri City Ship (CS).',
     radius: 30,
     dockingRadius: 130,
-    supportedHulls: ['BB', 'DN', 'CV', 'CVF', 'BATTLESHIP', 'DREADNOUGHT', 'CARRIER', 'SUPER_CARRIER', 'CS', 'CITY_SHIP'],
+    supportedHulls: ['BB', 'DN', 'CV', 'CVF', 'H-WS', 'H_WS', 'LIAAL_HEAVY', 'BATTLESHIP', 'DREADNOUGHT', 'CARRIER', 'SUPER_CARRIER', 'CS', 'CITY_SHIP'],
   },
 };
 

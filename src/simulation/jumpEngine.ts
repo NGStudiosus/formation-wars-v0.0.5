@@ -37,23 +37,59 @@ export function resolveSystemIdAt(
 }
 
 /**
- * Calculates Hydrogen Propellant cost based on jump distance across the star system.
- * Baseline: System diameter costs 1,000 Hydrogen.
- * Actual Cost = Math.ceil((targetDistance / systemDiameter) * 1000)
+ * Checks whether a jump from origin to target crosses between two different star systems.
+ */
+export function isInterSystemJump(
+  origin: Vec2D,
+  target: Vec2D,
+  systems?: { id: string; center: Vec2D }[]
+): boolean {
+  if (!systems || systems.length <= 1) return false;
+  const originSys = resolveSystemIdAt(origin, systems);
+  const targetSys = resolveSystemIdAt(target, systems);
+  return originSys !== targetSys;
+}
+
+/**
+ * Calculates Hydrogen Propellant cost for an FTL jump.
+ * - Same star system: distance-based cost (1,000 H2 per full systemDiameter).
+ * - Another star system (outside jump limit to outside jump limit of another system):
+ *   flat 40% of the ship's max fuel (h2FuelMax), regardless of point-to-point distance.
  */
 export function calculateJumpCost(
   origin: Vec2D,
   target: Vec2D,
-  systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter
+  systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter,
+  systems?: { id: string; center: Vec2D }[],
+  shipMaxFuel: number = 1000
 ): number {
+  if (isInterSystemJump(origin, target, systems)) {
+    const maxFuel = shipMaxFuel > 0 ? shipMaxFuel : 1000;
+    return Math.max(1, Math.round(maxFuel * 0.40));
+  }
   const dist = Math.hypot(target.x - origin.x, target.y - origin.y);
   return Math.max(1, Math.ceil((dist / Math.max(1000, systemDiameter)) * 1000.0));
 }
 
 /**
- * Evaluates whether coordinates fall inside the Asteroid Belt Interdiction Zone.
+ * Evaluates whether coordinates fall inside the Asteroid Belt Interdiction Zone (Jump Limit) of any star system.
  */
-export function isInsideInterdictionZone(pos: Vec2D, ftlInterdictionRadius: number): boolean {
+export function isInsideInterdictionZone(
+  pos: Vec2D,
+  ftlInterdictionRadius: number,
+  systems?: { id: string; center: Vec2D; solarSystem?: { beltRadiusMax?: number } }[]
+): boolean {
+  if (systems && systems.length > 0) {
+    for (const sys of systems) {
+      const cx = sys.center?.x ?? 0;
+      const cy = sys.center?.y ?? 0;
+      const r = sys.solarSystem?.beltRadiusMax || ftlInterdictionRadius;
+      if (Math.hypot(pos.x - cx, pos.y - cy) <= r) {
+        return true;
+      }
+    }
+    return false;
+  }
   return Math.hypot(pos.x, pos.y) <= ftlInterdictionRadius;
 }
 
@@ -62,21 +98,24 @@ export interface JumpAuditResult {
   reason?: string;
   fuelCost: number;
   jumpDist: number;
+  isInterSystem?: boolean;
 }
 
 /**
- * Audits a ship entity's readiness to engage hyperspace micro-jump.
- * Enforces hardware state, recharge cooldowns, interdiction boundaries, and H2 fuel reserve gates.
+ * Audits a ship entity's readiness to engage hyperspace FTL jump.
+ * Enforces hardware state, recharge cooldowns, interdiction boundaries, and H2 fuel gates.
  */
 export function auditJumpViability(
   ship: ShipEntity,
   targetPos: Vec2D,
   ftlInterdictionRadius: number,
   systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter,
-  systems?: { id: string; center: Vec2D }[]
+  systems?: { id: string; center: Vec2D; solarSystem?: { beltRadiusMax?: number } }[]
 ): JumpAuditResult {
   const jumpDist = Math.hypot(targetPos.x - ship.pos.x, targetPos.y - ship.pos.y);
-  const fuelCost = calculateJumpCost(ship.pos, targetPos, systemDiameter);
+  const shipMaxFuel = ship.h2FuelMax || ship.maxFuelH2 || 1000;
+  const interSystem = isInterSystemJump(ship.pos, targetPos, systems);
+  const fuelCost = calculateJumpCost(ship.pos, targetPos, systemDiameter, systems, shipMaxFuel);
 
   if (ship.canFtlJump === false) {
     return {
@@ -84,30 +123,28 @@ export function auditJumpViability(
       reason: 'Sublight-only Mobile HQ (FTL jump requires constructed Tier 10 City-Ship)',
       fuelCost,
       jumpDist,
+      isInterSystem: interSystem,
     };
   }
 
   const canJumpStationary = ship.isCityShip || ship.role === 'CITY_SHIP' || (ship.role === 'HQ' && (ship.isYestiriRing || ship.factionId === 'YESTIRI' || ship.isCityShip));
   if (!ship || ship.hullState !== 'DESTROYED' && ship.hullState !== 'OPERATIONAL' || (ship.isStationary && !canJumpStationary)) {
-    return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist };
+    return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist, isInterSystem: interSystem };
   }
   if (ship.hullState !== 'OPERATIONAL') {
-    return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist };
+    return { valid: false, reason: 'Stationary, crippled, or invalid vessel', fuelCost, jumpDist, isInterSystem: interSystem };
   }
 
   // Interstellar FTL limit: Mobile HQ City Ship cannot FTL jump out of its spawn system, unlike the end-game 100 Neridium City Ship
   if (ship.role === 'HQ') {
-    if (systems && systems.length > 1) {
-      const originSys = resolveSystemIdAt(ship.pos, systems);
-      const targetSys = resolveSystemIdAt(targetPos, systems);
-      if (originSys !== targetSys) {
-        return {
-          valid: false,
-          reason: 'Mobile HQ City Ship cannot FTL jump out of its home star system (Microjump within system only)',
-          fuelCost,
-          jumpDist,
-        };
-      }
+    if (interSystem) {
+      return {
+        valid: false,
+        reason: 'Mobile HQ City Ship cannot FTL jump out of its home star system (Microjump within system only)',
+        fuelCost,
+        jumpDist,
+        isInterSystem: interSystem,
+      };
     }
     const maxLocalSpan = (systemDiameter || JUMP_CONFIG.defaultSystemDiameter) * 0.95;
     if (jumpDist > maxLocalSpan) {
@@ -116,40 +153,47 @@ export function auditJumpViability(
         reason: 'Jump coordinates exceed star system boundary (HQ restricted to home system)',
         fuelCost,
         jumpDist,
+        isInterSystem: interSystem,
       };
     }
   }
 
   if (ship.jumpState === 'SPOOLING') {
-    return { valid: false, reason: 'Drive is already spooling', fuelCost, jumpDist };
+    return { valid: false, reason: 'Drive is already spooling', fuelCost, jumpDist, isInterSystem: interSystem };
   }
   if (ship.jumpState === 'IN_TRANSIT' || ship.jumpState === 'TRANSIT') {
-    return { valid: false, reason: 'Drive is currently in active translation', fuelCost, jumpDist };
+    return { valid: false, reason: 'Drive is currently in active translation', fuelCost, jumpDist, isInterSystem: interSystem };
   }
   if (ship.jumpCooldownTimer && ship.jumpCooldownTimer > 0) {
-    return { valid: false, reason: `Recharge cooldown (${ship.jumpCooldownTimer.toFixed(1)}s remaining)`, fuelCost, jumpDist };
+    return { valid: false, reason: `Recharge cooldown (${ship.jumpCooldownTimer.toFixed(1)}s remaining)`, fuelCost, jumpDist, isInterSystem: interSystem };
   }
 
   // 1. Origin Interdiction Zone Check
-  if (isInsideInterdictionZone(ship.pos, ftlInterdictionRadius)) {
-    return { valid: false, reason: 'Origin inside Asteroid Belt Interdiction Zone', fuelCost, jumpDist };
+  if (isInsideInterdictionZone(ship.pos, ftlInterdictionRadius, systems)) {
+    return { valid: false, reason: 'Origin inside Asteroid Belt Interdiction Zone', fuelCost, jumpDist, isInterSystem: interSystem };
   }
 
   // 2. Target Destination Interdiction Zone Check
-  if (isInsideInterdictionZone(targetPos, ftlInterdictionRadius)) {
-    return { valid: false, reason: 'Destination inside Asteroid Belt Interdiction Zone', fuelCost, jumpDist };
+  if (isInsideInterdictionZone(targetPos, ftlInterdictionRadius, systems)) {
+    return { valid: false, reason: 'Destination inside Asteroid Belt Interdiction Zone', fuelCost, jumpDist, isInterSystem: interSystem };
   }
 
   // 3. Hydrogen Propellant Gate
-  if (ship.h2Fuel < fuelCost) {
-    return { valid: false, reason: `Insufficient H2 propellant (${Math.round(ship.h2Fuel)}t available, ${fuelCost}t required)`, fuelCost, jumpDist };
+  if (ship.h2Fuel + 1e-6 < fuelCost) {
+    return {
+      valid: false,
+      reason: `Insufficient H2 propellant (${Math.round(ship.h2Fuel)}t available, ${fuelCost}t required${interSystem ? ' [40% Max H2 Inter-System]' : ''})`,
+      fuelCost,
+      jumpDist,
+      isInterSystem: interSystem,
+    };
   }
 
-  return { valid: true, fuelCost, jumpDist };
+  return { valid: true, fuelCost, jumpDist, isInterSystem: interSystem };
 }
 
 /**
- * Initiates single-vessel hyperspace micro-jump spooling sequence.
+ * Initiates single-vessel hyperspace FTL jump spooling sequence.
  * Step 1: Spooling Phase (90 Ticks = 3.0 Seconds).
  * - Ship stops and aligns nose toward destination angle theta_dest.
  * - Deducts hydrogen fuel cost upfront from the jumping vessel.
@@ -160,7 +204,7 @@ export function initiateSingleJump(
   targetPos: Vec2D,
   ftlInterdictionRadius: number,
   systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter,
-  systems?: { id: string; center: Vec2D }[],
+  systems?: { id: string; center: Vec2D; solarSystem?: { beltRadiusMax?: number } }[],
   addLog?: (category: any, text: string, severity?: 'info' | 'warn' | 'crit' | 'success') => void
 ): { success: boolean; reason?: string } {
   const audit = auditJumpViability(ship, targetPos, ftlInterdictionRadius, systemDiameter, systems);
@@ -173,7 +217,7 @@ export function initiateSingleJump(
   if (ship.isMoored || ship.capturedReferenceFrame) {
     ship.isMoored = false;
     ship.inGravityWell = false;
-    ship.capturedReferenceFrame = null;
+    ship.capturedReferenceFrame = undefined;
     ship.isStationary = false;
   }
 
@@ -223,8 +267,8 @@ export function initiateSingleJump(
   const isBelowReserve = (ship.h2Fuel / Math.max(1, ship.h2FuelMax)) < ship.fuelReserveRule;
   addLog?.(
     'MICROJUMP',
-    `⚡ ${ship.name}: Jump Drive SPOOL-UP [${JUMP_CONFIG.spoolDurationSec.toFixed(1)}s / 90 Ticks]. Vector: (${Math.round(targetPos.x)}, ${Math.round(targetPos.y)}) [${Math.round(totalDistance)}km]. Upfront H2 Burned: ${audit.fuelCost}t. Speed: 64x (${Math.round(jumpSpeed)} km/s).${isBelowReserve ? ' [CRITICAL: <40% FTL LOCKED]' : ''}`,
-    isBelowReserve ? 'crit' : 'info'
+    `⚡ ${ship.name}: Jump Drive SPOOL-UP [${JUMP_CONFIG.spoolDurationSec.toFixed(1)}s / 90 Ticks]. Vector: (${Math.round(targetPos.x)}, ${Math.round(targetPos.y)}) [${Math.round(totalDistance)}km${audit.isInterSystem ? ' • INTER-SYSTEM 40% H2' : ''}]. Upfront H2 Burned: ${audit.fuelCost}t. Speed: 64x (${Math.round(jumpSpeed)} km/s).${isBelowReserve ? ' [RESERVE <40%]' : ''}`,
+    isBelowReserve ? 'warn' : 'info'
   );
 
   return { success: true };
@@ -241,11 +285,11 @@ export function initiateSynchronizedFleetJump(
   targetPos: Vec2D,
   ftlInterdictionRadius: number,
   systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter,
-  systems?: { id: string; center: Vec2D }[],
+  systems?: { id: string; center: Vec2D; solarSystem?: { beltRadiusMax?: number } }[],
   addLog?: (category: any, text: string, severity?: 'info' | 'warn' | 'crit' | 'success') => void
 ): { success: boolean; jumpedCount: number; abortedCount: number; reason?: string } {
   // Flagship must pass viability checks
-  const flagAudit = auditJumpViability(flagship, targetPos, ftlInterdictionRadius, systemDiameter);
+  const flagAudit = auditJumpViability(flagship, targetPos, ftlInterdictionRadius, systemDiameter, systems);
   if (!flagAudit.valid) {
     addLog?.(
       'MICROJUMP',
@@ -280,10 +324,15 @@ export function initiateSynchronizedFleetJump(
         y: (escort.formationSinAlpha ?? 0) * escort.formationRadius,
       };
     } else {
-      // Offset relative to flagship
+      // Offset relative to flagship (clamped so spread-out ships arrive together outside interdiction limits)
+      const rawOx = escort.pos.x - flagship.pos.x;
+      const rawOy = escort.pos.y - flagship.pos.y;
+      const rawDist = Math.hypot(rawOx, rawOy);
+      const maxOffset = 1200;
+      const scale = rawDist > maxOffset ? maxOffset / rawDist : 1.0;
       formationOffset = {
-        x: escort.pos.x - flagship.pos.x,
-        y: escort.pos.y - flagship.pos.y,
+        x: rawOx * scale,
+        y: rawOy * scale,
       };
     }
 
@@ -293,7 +342,7 @@ export function initiateSynchronizedFleetJump(
     };
 
     // Hydrogen fuel gate and interdiction audit per escort
-    const escortAudit = auditJumpViability(escort, escortTargetPos, ftlInterdictionRadius, systemDiameter);
+    const escortAudit = auditJumpViability(escort, escortTargetPos, ftlInterdictionRadius, systemDiameter, systems);
     if (!escortAudit.valid) {
       abortedCount++;
       addLog?.(
@@ -365,7 +414,8 @@ export function stepShipJumpDrive(
   ftlInterdictionRadius: number,
   systemDiameter: number = JUMP_CONFIG.defaultSystemDiameter,
   triggerCatastrophicBreach: (pos: Vec2D, name: string) => void,
-  addLog?: (category: any, text: string, severity?: 'info' | 'warn' | 'crit' | 'success') => void
+  addLog?: (category: any, text: string, severity?: 'info' | 'warn' | 'crit' | 'success') => void,
+  systems?: { id: string; center: Vec2D; solarSystem?: { beltRadiusMax?: number } }[]
 ): boolean {
   // A. Cooldown & Thermal Recharge
   if (ship.jumpCooldownTimer && ship.jumpCooldownTimer > 0) {
@@ -395,7 +445,7 @@ export function stepShipJumpDrive(
 
     if (ship.jumpSpoolTimer <= 0) {
       // Check lethal interdiction breach
-      if (isInsideInterdictionZone(ship.pos, ftlInterdictionRadius)) {
+      if (isInsideInterdictionZone(ship.pos, ftlInterdictionRadius, systems)) {
         ship.hullHp = 0;
         ship.shieldHp = 0;
         ship.crippleBar = 0;
@@ -442,8 +492,8 @@ export function stepShipJumpDrive(
       const tv = totalDist > 0.001 ? { x: dx / totalDist, y: dy / totalDist } : { x: 1, y: 0 };
       const cSpeed = ship.cruiseSpeed || (ship.maxSpeed ? ship.maxSpeed * 0.7 : 100.0);
       ship.jumpTransitData = {
-        originSystemId: 'system-0',
-        targetSystemId: 'system-0',
+        originSystemId: resolveSystemIdAt(ship.pos, systems),
+        targetSystemId: resolveSystemIdAt(ship.jumpTarget, systems),
         destinationPoint: { x: ship.jumpTarget.x, y: ship.jumpTarget.y },
         departurePoint: { x: ship.jumpOrigin?.x ?? ship.pos.x, y: ship.jumpOrigin?.y ?? ship.pos.y },
         transitVector: tv,
@@ -476,6 +526,14 @@ export function stepShipJumpDrive(
       // Clamp coordinates directly to P_dest + O_formation
       ship.pos.x = destX;
       ship.pos.y = destY;
+      ship.x = destX;
+      ship.y = destY;
+
+      // Update ship's star system ID to the destination system
+      const resolvedDestSystemId = data.targetSystemId || resolveSystemIdAt(ship.pos, systems);
+      if (resolvedDestSystemId) {
+        ship.systemId = resolvedDestSystemId;
+      }
 
       // Drop speed back to sublight cruise speed (v_cruise)
       const cruiseSpeed = ship.cruiseSpeed || (ship.maxSpeed ? ship.maxSpeed * 0.7 : 100.0);

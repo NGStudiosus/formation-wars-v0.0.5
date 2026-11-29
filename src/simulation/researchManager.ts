@@ -25,6 +25,10 @@ import {
   getTechCost,
   getNodePrereqs,
   getNode,
+  isNodeDisabledForFaction,
+  isNodeBaselineForFaction,
+  resolveEffectivePrereqs,
+  getBranchDependencyTrace,
   isStructureUnlocked as isStructureUnlockedInCatalog,
 } from './researchCatalog';
 
@@ -55,6 +59,10 @@ export {
   getTechCost,
   getNodePrereqs,
   getNode,
+  isNodeDisabledForFaction,
+  isNodeBaselineForFaction,
+  resolveEffectivePrereqs,
+  getBranchDependencyTrace,
 };
 
 /**
@@ -239,6 +247,8 @@ export function isStructureUnlocked(
 }
 
 export class ResearchManager {
+  public playerFaction: string = 'NOVAN';
+
   public branches: Record<ResearchBranch, ResearchBranchState> = {
     MILITARY: { activeProject: null, completedNodeIds: [] },
     CIVILIAN: { activeProject: null, completedNodeIds: [] },
@@ -330,6 +340,12 @@ export class ResearchManager {
     const node = this.getNode(nodeId);
     if (!node) {
       return { success: false, error: 'Unknown technology node.' };
+    }
+    if (node.isDisabledForFaction || isNodeDisabledForFaction(nodeId, this.playerFaction)) {
+      return {
+        success: false,
+        error: node.disabledReason || 'Technology is incompatible with your faction hull doctrine.',
+      };
     }
     if (this.isNodeCompleted(nodeId)) {
       return { success: false, error: 'Protocol already completed.' };
@@ -440,25 +456,30 @@ export class ResearchManager {
   }
 
   /**
-   * Returns definition by node ID using O(1) dictionary lookup
+   * Returns definition by node ID using faction-aware catalog lookup
    */
-  public getNode(nodeId: string): TechNodeDefinition | undefined {
+  public getNode(nodeId: string, faction?: string): TechNodeDefinition | undefined {
     if (!nodeId) return undefined;
-    return RESEARCH_CATALOG[nodeId];
+    return getNode(nodeId, faction || this.playerFaction) || RESEARCH_CATALOG[nodeId];
   }
 
   /**
-  * Checks if a warship hull is unlocked
-  */
+   * Checks if a warship hull is unlocked
+   */
   public isHullUnlocked(shipClass: string, faction?: string, alliedFactions?: string[]): boolean {
-    return isHullUnlocked(shipClass, this.completedNodes ?? new Set<string>(), faction, alliedFactions);
+    return isHullUnlocked(shipClass, this.completedNodes ?? new Set<string>(), faction || this.playerFaction, alliedFactions);
   }
 
   public isStructureUnlocked(structureType: StructureType, faction?: string): boolean {
-    return isStructureUnlocked(structureType, this.completedNodes ?? new Set<string>(), faction);
+    return isStructureUnlocked(structureType, this.completedNodes ?? new Set<string>(), faction || this.playerFaction);
   }
 
-  public isNodeCompleted(nodeId: string): boolean {
+  public isNodeCompleted(nodeId: string, faction?: string): boolean {
+    if (!nodeId) return false;
+    const effFaction = faction || this.playerFaction;
+    if (effFaction && isNodeBaselineForFaction(nodeId, effFaction)) {
+      return true;
+    }
     return this.completedNodes ? this.completedNodes.has(nodeId) : false;
   }
 
@@ -503,14 +524,16 @@ export class ResearchManager {
   /**
    * Instantly completes all nodes in a branch or the entire tech catalog
    */
-  public completeAll(targetBranch?: ResearchBranch | 'ALL', faction: string = 'NOVAN'): void {
-    const catalog = getFactionTechCatalog(faction);
+  public completeAll(targetBranch?: ResearchBranch | 'ALL', faction?: string): void {
+    const effFaction = faction || this.playerFaction || 'NOVAN';
+    const catalog = getFactionTechCatalog(effFaction);
     const pool = [...TECH_CATALOG, ...catalog];
     const seen = new Set<string>();
 
     for (const node of pool) {
       if (seen.has(node.id)) continue;
       seen.add(node.id);
+      if (isNodeDisabledForFaction(node.id, effFaction)) continue;
       if (targetBranch && targetBranch !== 'ALL' && node.branch !== targetBranch) {
         continue;
       }
@@ -522,42 +545,43 @@ export class ResearchManager {
    * Returns a set of all unlocked hull roles and codes
    */
   public getUnlockedHulls(faction?: string): Set<string> {
+    const effFaction = faction || this.playerFaction;
     const completed = this.completedNodes ?? new Set<string>();
-    if (faction === 'LIAAL') {
+    if (effFaction === 'LIAAL') {
       const set = new Set<string>(['LIAAL_LIGHT', 'L-WS', 'MINER', 'MN']);
       if (completed.has('mil-t4')) { set.add('LIAAL_MEDIUM'); set.add('M-WS'); }
       if (completed.has('mil-t8')) { set.add('LIAAL_HEAVY'); set.add('H-WS'); }
       return set;
     }
 
-    const set = faction === 'YESTIRI'
+    const set = effFaction === 'YESTIRI'
       ? new Set<string>(['DESTROYER', 'DD', 'MINER', 'MN'])
       : new Set<string>(['FRIGATE', 'FG', 'MINER', 'MN']);
 
     if (completed.has('mil-t1')) { set.add('DESTROYER'); set.add('DD'); }
     if (completed.has('mil-t2')) {
-      if (faction === 'GARN') {
+      if (effFaction === 'GARN') {
         set.add('CRUISER'); set.add('GARN_CRUISER'); set.add('CR');
       } else {
         set.add('LIGHT_CRUISER'); set.add('CL');
       }
     }
-    if (completed.has('mil-t4') && faction !== 'GARN') {
+    if (completed.has('mil-t4') && effFaction !== 'GARN') {
       set.add('HEAVY_CRUISER'); set.add('CH');
     }
     if (completed.has('mil-t6')) { set.add('BATTLECRUISER'); set.add('BC'); }
     if (completed.has('mil-t8')) {
       set.add('BATTLESHIP'); set.add('BB');
-      if (!faction || faction === 'NOVAN') {
+      if (!effFaction || effFaction === 'NOVAN') {
         set.add('CARRIER'); set.add('ESCORT_CARRIER'); set.add('CV'); set.add('CVE');
       }
     }
     if (completed.has('mil-t10')) {
       set.add('DREADNOUGHT'); set.add('DN');
-      if (!faction || faction === 'NOVAN') {
+      if (!effFaction || effFaction === 'NOVAN') {
         set.add('SUPER_CARRIER'); set.add('CVF');
       }
-      if (!faction || faction === 'YESTIRI') {
+      if (!effFaction || effFaction === 'YESTIRI') {
         set.add('CITY_SHIP'); set.add('CS');
       }
     }
@@ -568,6 +592,7 @@ export class ResearchManager {
    * Returns complete snapshot of research unlocks for shipyard and building controllers
    */
   public getResearchState(faction?: string): ResearchState {
+    const effFaction = faction || this.playerFaction;
     const completed = this.completedNodes ?? new Set<string>();
     const baseStructures: StructureType[] = [
       'SY_LIGHT',
@@ -583,7 +608,7 @@ export class ResearchManager {
     ];
     if (completed.has('mil-t1-defgrid') || completed.has('mil-t1')) {
       baseStructures.push('PD_PLATFORM', 'MISSILE_BATTERY');
-      if (!faction || faction === 'GARN') {
+      if (!effFaction || effFaction === 'GARN') {
         baseStructures.push('GARN_MISSILE_POD');
       }
     }
@@ -596,7 +621,7 @@ export class ResearchManager {
 
     return {
       completedNodes: new Set(completed),
-      unlockedHulls: this.getUnlockedHulls(faction),
+      unlockedHulls: this.getUnlockedHulls(effFaction),
       unlockedStructures: new Set(baseStructures),
     };
   }
@@ -630,7 +655,8 @@ export class ResearchManager {
   public getNodeStatus(
     node: TechNodeDefinition,
     stations?: ResearchStationsCountSnapshot | ResearchTokens | null,
-    hqResources?: { metallic: number; organic: number } | null
+    hqResources?: { metallic: number; organic: number } | null,
+    faction?: string
   ): {
     status: TechNodeStatus;
     reason?: string;
@@ -642,6 +668,28 @@ export class ResearchManager {
         status: 'LOCKED',
         progressRatio: 0,
         remainingSeconds: 10,
+      };
+    }
+
+    const effFaction = faction || this.playerFaction || 'NOVAN';
+
+    // 0. Check if incompatible with faction hull/HQ doctrine
+    if (node.isDisabledForFaction || isNodeDisabledForFaction(node.id, effFaction)) {
+      return {
+        status: 'DISABLED_FACTION',
+        reason: node.disabledReason || 'DOCTRINE BYPASS: Incompatible with faction architecture.',
+        progressRatio: 0,
+        remainingSeconds: 0,
+      };
+    }
+
+    // 0.5. Check if pre-unlocked at baseline for this faction (e.g. Yestiri Destroyer)
+    if (node.isBaselineForFaction || isNodeBaselineForFaction(node.id, effFaction)) {
+      return {
+        status: 'COMPLETED',
+        reason: 'BASELINE DOCTRINE: Pre-synthesized at T=0',
+        progressRatio: 1.0,
+        remainingSeconds: 0,
       };
     }
 
@@ -713,19 +761,20 @@ export class ResearchManager {
       };
     }
 
-    // 3. Node Prerequisites Gate
-    if (node.prereqs && node.prereqs.length > 0) {
-      for (const reqId of node.prereqs) {
+    // 3. Node Prerequisites Gate (using faction-relinked prerequisites around disabled nodes)
+    const effectivePrereqs =
+      node.isDisabledForFaction !== undefined && Array.isArray(node.prereqs)
+        ? node.prereqs
+        : resolveEffectivePrereqs(node.id, effFaction).prereqs;
+
+    if (effectivePrereqs && effectivePrereqs.length > 0) {
+      for (const reqId of effectivePrereqs) {
         const isReqCompleted =
-          (completedNodes instanceof Set
-            ? completedNodes.has(reqId)
-            : Array.isArray(completedNodes)
-            ? (completedNodes as any).includes(reqId)
-            : false) ||
+          this.isNodeCompleted(reqId, effFaction) ||
           (Array.isArray(branchState.completedNodeIds) &&
             branchState.completedNodeIds.includes(reqId));
         if (!isReqCompleted) {
-          const prereqDef = this.getNode(reqId);
+          const prereqDef = this.getNode(reqId, effFaction);
           return {
             status: 'LOCKED',
             reason: `REQUIRES: [${prereqDef?.name || reqId}]`,
@@ -819,6 +868,9 @@ export class ResearchManager {
     const safeDeduct = deductResources ?? (() => {});
 
     const { status, reason } = this.getNodeStatus(node, safeStations);
+    if (status === 'DISABLED_FACTION') {
+      return { success: false, error: reason || 'Technology is incompatible with your faction hull doctrine.' };
+    }
     if (status === 'COMPLETED') {
       return { success: false, error: 'Protocol already fully synthesized.' };
     }

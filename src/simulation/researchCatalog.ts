@@ -18,6 +18,12 @@ export interface TechNodeDefinition {
   researchTicks?: number;
   prereqs?: string[];
   slot?: number; // 0 to 3
+  disabledForFactions?: string[];
+  disabledReason?: string;
+  isBaselineForFactions?: string[];
+  isDisabledForFaction?: boolean;
+  isBaselineForFaction?: boolean;
+  bypassedPrereqIds?: string[];
 }
 
 export type TechNodeStatus =
@@ -27,7 +33,8 @@ export type TechNodeStatus =
   | 'PAUSED_LACKING_CAPACITY'
   | 'COMPLETED'
   | 'UNAVAILABLE'
-  | 'QUEUED';
+  | 'QUEUED'
+  | 'DISABLED_FACTION';
 
 export interface ActiveResearchProject {
   nodeId: string;
@@ -99,7 +106,7 @@ export const HULL_UNLOCK_REQUIREMENTS: Record<string, string> = {
  * - 40 Military nodes (4 nodes per tier across 10 tiers)
  * - 40 Civilian nodes (4 nodes per tier across 10 tiers)
  * - 40 Expansion nodes (4 nodes per tier across 10 tiers)
- * Total: 120 nodes. Every node runs on the deterministic 10.0-second (300 ticks at 30Hz) synthesis harness.
+ * Total: 120 nodes. Every node runs on the deterministic tier-scaled synthesis harness.
  */
 export const TECH_CATALOG: TechNodeDefinition[] = [
   // =======================================================================
@@ -111,6 +118,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t1',
     branch: 'MILITARY',
     tier: 1,
+    slot: 0,
     name: 'Destroyer Hull Authorization',
     code: 'MIL-DHA',
     description: 'Guided missile destroyer hull schematics and authorization protocols for twin torpedo tubes and high-output sublight drives.',
@@ -118,11 +126,16 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1500,
     costOrganic: 500,
     totalTicks: 300,
+    prereqs: [],
+    disabledForFactions: ['LIAAL'],
+    disabledReason: 'Incompatible Foreign Hull — Liaal Consortium fields baseline L-WS Light Warships (foreign hulls require Allied Proxy Shipyards).',
+    isBaselineForFactions: ['YESTIRI'],
   },
   {
     id: 'mil-t1-rail',
     branch: 'MILITARY',
     tier: 1,
+    slot: 1,
     name: 'Accelerated Rail Assemblies',
     code: 'MIL-ARA',
     description: 'Linear magnetic induction coils accelerating kinetic flechettes and coilgun projectiles to hypersonic velocities.',
@@ -130,11 +143,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1000,
     costOrganic: 350,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'mil-t1-armor',
     branch: 'MILITARY',
     tier: 1,
+    slot: 2,
     name: 'Basic Armor Plating',
     code: 'MIL-BAP',
     description: 'Standard compressed titanium-carbide hull armor plates bolted over primary structural frame bulkheads.',
@@ -142,11 +157,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1000,
     costOrganic: 350,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'mil-t1-defgrid',
     branch: 'MILITARY',
     tier: 1,
+    slot: 3,
     name: 'Defensive Station Grid',
     code: 'MIL-DSG',
     description: 'Tactical point-defense telemetry linking stationary orbital batteries and intercept lasers into a cohesive protective screen.',
@@ -154,6 +171,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1200,
     costOrganic: 400,
     totalTicks: 300,
+    prereqs: [],
   },
 
   // --- TIER 2 (Screening Cruisers & Kinetic/Shield Dynamics) ---
@@ -161,6 +179,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t2',
     branch: 'MILITARY',
     tier: 2,
+    slot: 0,
     name: 'Light Cruiser Frame Certification',
     code: 'MIL-LCC',
     description: 'Rapid combat cruiser screening chassis mounting 5-tube synchronized missile salvos and heavy armor belts.',
@@ -168,11 +187,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 3500,
     costOrganic: 1200,
     totalTicks: 300,
+    prereqs: ['mil-t1'],
+    disabledForFactions: ['LIAAL'],
+    disabledReason: 'Incompatible Foreign Hull — Liaal Consortium unlocks native M-WS Medium Freighter Warships at Tier IV.',
   },
   {
     id: 'mil-t2-prop',
     branch: 'MILITARY',
     tier: 2,
+    slot: 1,
     name: 'High-Yield Propellants',
     code: 'MIL-HYP',
     description: 'High-impulse metallized solid fuel mixtures boosting rocket acceleration curves and terminal intercept speeds.',
@@ -180,11 +203,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['mil-t1-rail'],
   },
   {
     id: 'mil-t2-bulkhead',
     branch: 'MILITARY',
     tier: 2,
+    slot: 2,
     name: 'Hull Bulkhead Reinforcement',
     code: 'MIL-HBR',
     description: 'Cross-ribbed honeycomb internal framing dampening ballistic shockwaves and kinetic penetrator fragmentation.',
@@ -192,11 +217,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['mil-t1-armor'],
   },
   {
     id: 'mil-t2-shield',
     branch: 'MILITARY',
     tier: 2,
+    slot: 3,
     name: 'Shield Harmonic Calibration',
     code: 'MIL-SHC',
     description: 'Phase-tuned emitter coils stabilizing deflector bubble recharge frequency during active fire exchanges.',
@@ -204,6 +231,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['mil-t1-defgrid'],
   },
 
   // --- TIER 3 (Beam Range & Point Defense Countermeasures) ---
@@ -211,6 +239,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t3-laser',
     branch: 'MILITARY',
     tier: 3,
+    slot: 0,
     name: 'Laser Coherence Focusing',
     code: 'MIL-LCF',
     description: 'Precision dielectric mirror prisms maintaining focal beam spot density over long-range orbital trajectories.',
@@ -218,23 +247,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5000,
     costOrganic: 1800,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t3-pd',
-    branch: 'MILITARY',
-    tier: 3,
-    name: 'Point-Defense Slew Motors',
-    code: 'MIL-PDS',
-    description: 'Ultra-high torque magnetic gimbal servos rotating interception turrets rapidly onto fast-closing torpedo tracks.',
-    effects: 'Point-Defense Tracking & Cycle Rate +10% across all screening mounts.',
-    costMetallic: 5000,
-    costOrganic: 1800,
-    totalTicks: 300,
+    prereqs: ['mil-t2', 'mil-t2-prop'],
   },
   {
     id: 'mil-t3-boosters',
     branch: 'MILITARY',
     tier: 3,
+    slot: 1,
     name: 'Heavy Missile Solid Boosters',
     code: 'MIL-MSB',
     description: 'Two-stage booster stages providing rapid separation velocity and denser warhead payload envelopes.',
@@ -242,11 +261,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5000,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['mil-t2-prop'],
+  },
+  {
+    id: 'mil-t3-pd',
+    branch: 'MILITARY',
+    tier: 3,
+    slot: 2,
+    name: 'Point-Defense Slew Motors',
+    code: 'MIL-PDS',
+    description: 'Ultra-high torque magnetic gimbal servos rotating interception turrets rapidly onto fast-closing torpedo tracks.',
+    effects: 'Point-Defense Tracking & Cycle Rate +10% across all screening mounts.',
+    costMetallic: 5000,
+    costOrganic: 1800,
+    totalTicks: 300,
+    prereqs: ['mil-t2-bulkhead'],
   },
   {
     id: 'mil-t3-cm',
     branch: 'MILITARY',
     tier: 3,
+    slot: 3,
     name: 'Counter-Missile Tracking Relays',
     code: 'MIL-CTR',
     description: 'Dedicated optical telemetry channels linking escort interceptors with capital ship missile-defense fire controllers.',
@@ -254,6 +289,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5000,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['mil-t2-shield'],
   },
 
   // --- TIER 4 (Heavy Cruisers & Advanced Composites) ---
@@ -261,6 +297,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t4',
     branch: 'MILITARY',
     tier: 4,
+    slot: 0,
     name: 'Heavy Cruiser Structural Validation',
     code: 'MIL-HCS',
     description: 'Armored vanguard strike cruiser frameworks capable of sustained frontline orbital engagements and planetary interdiction.',
@@ -268,35 +305,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 8000,
     costOrganic: 2800,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t4-composites',
-    branch: 'MILITARY',
-    tier: 4,
-    name: 'Advanced Polymer Composites',
-    code: 'MIL-APC',
-    description: 'Carbon-nanotube weave bonded directly into structural bulkheads for resilient lightweight shear resistance.',
-    effects: 'Structural HP +10% across all naval hulls.',
-    costMetallic: 7500,
-    costOrganic: 2500,
-    totalTicks: 300,
-  },
-  {
-    id: 'mil-t4-graser',
-    branch: 'MILITARY',
-    tier: 4,
-    name: 'Graser Optic Resonators',
-    code: 'MIL-GOR',
-    description: 'Gamma-ray ruby crystal cavities sustaining stimulated coherent emission loops during prolonged firing cycles.',
-    effects: 'Heavy Graser Beam Duration +0.5s and Armor Penetration.',
-    costMetallic: 7500,
-    costOrganic: 2500,
-    totalTicks: 300,
+    prereqs: ['mil-t2', 'mil-t3-laser'],
+    disabledForFactions: ['GARN'],
+    disabledReason: 'Doctrine Bypass — Garn unifies Light & Heavy Cruisers into the Tier II Unified Line Cruiser [CR].',
   },
   {
     id: 'mil-t4-autoloader',
     branch: 'MILITARY',
     tier: 4,
+    slot: 1,
     name: 'Automated Autoloader Mechanisms',
     code: 'MIL-AAM',
     description: 'Robotic magazine shuttle elevators and pneumatic ramrods clearing missile tubes between volleys.',
@@ -304,49 +321,43 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 7500,
     costOrganic: 2500,
     totalTicks: 300,
+    prereqs: ['mil-t3-boosters'],
+  },
+  {
+    id: 'mil-t4-composites',
+    branch: 'MILITARY',
+    tier: 4,
+    slot: 2,
+    name: 'Advanced Polymer Composites',
+    code: 'MIL-APC',
+    description: 'Carbon-nanotube weave bonded directly into structural bulkheads for resilient lightweight shear resistance.',
+    effects: 'Structural HP +10% across all naval hulls.',
+    costMetallic: 7500,
+    costOrganic: 2500,
+    totalTicks: 300,
+    prereqs: ['mil-t2-bulkhead', 'mil-t3-pd'],
+  },
+  {
+    id: 'mil-t4-graser',
+    branch: 'MILITARY',
+    tier: 4,
+    slot: 3,
+    name: 'Graser Optic Resonators',
+    code: 'MIL-GOR',
+    description: 'Gamma-ray ruby crystal cavities sustaining stimulated coherent emission loops during prolonged firing cycles.',
+    effects: 'Heavy Graser Beam Duration +0.5s and Armor Penetration.',
+    costMetallic: 7500,
+    costOrganic: 2500,
+    totalTicks: 300,
+    prereqs: ['mil-t3-cm'],
   },
 
   // --- TIER 5 (Warhead Binders & Shield Phase Inverters) ---
   {
-    id: 'mil-t5-warhead',
-    branch: 'MILITARY',
-    tier: 5,
-    name: 'Cluster Warhead Binders',
-    code: 'MIL-CWB',
-    description: 'Explosively formed sub-munition dispersal rings shattering point defenses and blanketing armor plates.',
-    effects: 'Missile Damage +3% across all shipboard and station launchers.',
-    costMetallic: 12000,
-    costOrganic: 4200,
-    totalTicks: 300,
-  },
-  {
-    id: 'mil-t5-shield',
-    branch: 'MILITARY',
-    tier: 5,
-    name: 'Shield Phase Inverters',
-    code: 'MIL-SPI',
-    description: 'Dynamic flux field capacitors cycling polarity to absorb energetic spikes from high-intensity beam strikes.',
-    effects: 'Shield Capacity +15% across all shielded combat craft.',
-    costMetallic: 12000,
-    costOrganic: 4200,
-    totalTicks: 300,
-  },
-  {
-    id: 'mil-t5-flak',
-    branch: 'MILITARY',
-    tier: 5,
-    name: 'Flak Screen Optimization',
-    code: 'MIL-FSO',
-    description: 'Tungsten-carbide dispersal shells timed to detonate in wide defensive spheres ahead of incoming swarms.',
-    effects: 'Point-Defense Engagement Arc +15% and Flak Burst Density.',
-    costMetallic: 12000,
-    costOrganic: 4200,
-    totalTicks: 300,
-  },
-  {
     id: 'mil-t5-torpedo',
     branch: 'MILITARY',
     tier: 5,
+    slot: 0,
     name: 'Heavy Torpedo Hardpoints',
     code: 'MIL-HTH',
     description: 'Reinforced spinal umbilical clamps feeding power and pre-launch telemetry to capital-grade antiship torpedoes.',
@@ -354,6 +365,49 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 12000,
     costOrganic: 4200,
     totalTicks: 300,
+    prereqs: ['mil-t4'],
+  },
+  {
+    id: 'mil-t5-warhead',
+    branch: 'MILITARY',
+    tier: 5,
+    slot: 1,
+    name: 'Cluster Warhead Binders',
+    code: 'MIL-CWB',
+    description: 'Explosively formed sub-munition dispersal rings shattering point defenses and blanketing armor plates.',
+    effects: 'Missile Damage +3% across all shipboard and station launchers.',
+    costMetallic: 12000,
+    costOrganic: 4200,
+    totalTicks: 300,
+    prereqs: ['mil-t4-autoloader'],
+  },
+  {
+    id: 'mil-t5-flak',
+    branch: 'MILITARY',
+    tier: 5,
+    slot: 2,
+    name: 'Flak Screen Optimization',
+    code: 'MIL-FSO',
+    description: 'Tungsten-carbide dispersal shells timed to detonate in wide defensive spheres ahead of incoming swarms.',
+    effects: 'Point-Defense Engagement Arc +15% and Flak Burst Density.',
+    costMetallic: 12000,
+    costOrganic: 4200,
+    totalTicks: 300,
+    prereqs: ['mil-t4-composites'],
+  },
+  {
+    id: 'mil-t5-shield',
+    branch: 'MILITARY',
+    tier: 5,
+    slot: 3,
+    name: 'Shield Phase Inverters',
+    code: 'MIL-SPI',
+    description: 'Dynamic flux field capacitors cycling polarity to absorb energetic spikes from high-intensity beam strikes.',
+    effects: 'Shield Capacity +15% across all shielded combat craft.',
+    costMetallic: 12000,
+    costOrganic: 4200,
+    totalTicks: 300,
+    prereqs: ['mil-t2-shield', 'mil-t4-graser'],
   },
 
   // --- TIER 6 (Battlecruisers & Kinetic Piercing) ---
@@ -361,6 +415,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t6',
     branch: 'MILITARY',
     tier: 6,
+    slot: 0,
     name: 'Battlecruiser Line Clearance',
     code: 'MIL-BCV',
     description: 'Fast capital raider hull architecture balancing extreme spinal firepower, heavy point defense, and reinforced bulkheads.',
@@ -368,11 +423,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 18000,
     costOrganic: 6000,
     totalTicks: 300,
+    prereqs: ['mil-t4', 'mil-t5-torpedo'],
+    disabledForFactions: ['LIAAL'],
+    disabledReason: 'Incompatible Foreign Hull — Liaal Consortium unlocks native H-WS Heavy Arsenal Freighters at Tier VIII.',
   },
   {
     id: 'mil-t6-slugs',
     branch: 'MILITARY',
     tier: 6,
+    slot: 1,
     name: 'High-Density Depleted Armor Slugs',
     code: 'MIL-DAS',
     description: 'Super-dense actinide cores resisting kinetic deformation on impact to puncture through thick armor layers.',
@@ -380,11 +439,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 16000,
     costOrganic: 5500,
     totalTicks: 300,
+    prereqs: ['mil-t5-warhead'],
   },
   {
     id: 'mil-t6-beams',
     branch: 'MILITARY',
     tier: 6,
+    slot: 2,
     name: 'Focused Beam Emitters',
     code: 'MIL-FBE',
     description: 'Superconducting magnetic channeling rings collimating plasma and laser discharges into surgical cutting streams.',
@@ -392,11 +453,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 16000,
     costOrganic: 5500,
     totalTicks: 300,
+    prereqs: ['mil-t5-flak'],
   },
   {
     id: 'mil-t6-reactor',
     branch: 'MILITARY',
     tier: 6,
+    slot: 3,
     name: 'Sublight Reactor Tuning',
     code: 'MIL-SRT',
     description: 'Over-injected fusion plasma injector manifolds providing instant throttle response for tactical flanking maneuvers.',
@@ -404,6 +467,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 16000,
     costOrganic: 5500,
     totalTicks: 300,
+    prereqs: ['mil-t5-shield'],
   },
 
   // --- TIER 7 (Tactical Targeting & Thermonuclear Payloads) ---
@@ -411,6 +475,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t7-lock',
     branch: 'MILITARY',
     tier: 7,
+    slot: 0,
     name: 'Advanced Sensor Target Lock',
     code: 'MIL-ATL',
     description: 'Multi-spectral synthetic aperture lidars identifying structural stress fractures on enemy hulls in real time.',
@@ -418,23 +483,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 26000,
     costOrganic: 9000,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t7-ablation',
-    branch: 'MILITARY',
-    tier: 7,
-    name: 'Reactive Armor Ablation',
-    code: 'MIL-RAA',
-    description: 'Endothermic energetic tiles vaporizing outwards upon beam contact to dissipate focused plasma heat.',
-    effects: 'Hull Damage Reduction +10% against energy and projectile weapons.',
-    costMetallic: 26000,
-    costOrganic: 9000,
-    totalTicks: 300,
+    prereqs: ['mil-t6'],
   },
   {
     id: 'mil-t7-thermo',
     branch: 'MILITARY',
     tier: 7,
+    slot: 1,
     name: 'Thermonuclear Warheads',
     code: 'MIL-TNW',
     description: 'High-yield multistage fusion cores releasing intense thermal and magnetic shockfronts at detonator trigger.',
@@ -442,11 +497,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 26000,
     costOrganic: 9000,
     totalTicks: 300,
+    prereqs: ['mil-t6-slugs'],
+  },
+  {
+    id: 'mil-t7-ablation',
+    branch: 'MILITARY',
+    tier: 7,
+    slot: 2,
+    name: 'Reactive Armor Ablation',
+    code: 'MIL-RAA',
+    description: 'Endothermic energetic tiles vaporizing outwards upon beam contact to dissipate focused plasma heat.',
+    effects: 'Hull Damage Reduction +10% against energy and projectile weapons.',
+    costMetallic: 26000,
+    costOrganic: 9000,
+    totalTicks: 300,
+    prereqs: ['mil-t4-composites', 'mil-t6-beams'],
   },
   {
     id: 'mil-t7-damagecontrol',
     branch: 'MILITARY',
     tier: 7,
+    slot: 3,
     name: 'Automated Damage Control',
     code: 'MIL-ADC',
     description: 'Autonomous repair drones and fire suppression foams isolating breeches and sealing ruptured bulkheads.',
@@ -454,6 +525,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 26000,
     costOrganic: 9000,
     totalTicks: 300,
+    prereqs: ['mil-t6-reactor'],
   },
 
   // --- TIER 8 (Battleships & Graser Wave Amplifiers) ---
@@ -461,6 +533,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t8',
     branch: 'MILITARY',
     tier: 8,
+    slot: 0,
     name: 'Battleship Armor Citadel Blueprint',
     code: 'MIL-BBA',
     description: 'Heavy naval line of battle authorization for super-capital Battleship chassis fabrication and spinal lance conduits.',
@@ -468,35 +541,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 42000,
     costOrganic: 14000,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t8-graser',
-    branch: 'MILITARY',
-    tier: 8,
-    name: 'Heavy Graser Wave Amplifiers',
-    code: 'MIL-GWA',
-    description: 'Harmonic resonance feedback loops pumping high-energy photons into spinal mounts before beam discharge.',
-    effects: 'Heavy Graser DPS +20% and Terminal Armor Penetration.',
-    costMetallic: 38000,
-    costOrganic: 13000,
-    totalTicks: 300,
-  },
-  {
-    id: 'mil-t8-shield',
-    branch: 'MILITARY',
-    tier: 8,
-    name: 'Shield Overcharge Matrices',
-    code: 'MIL-SOM',
-    description: 'Emergency capacitor banks releasing instant energy floods to prevent shield collapse under concentrated fire.',
-    effects: 'Emergency Shield Burst & Barrier Stabilization.',
-    costMetallic: 38000,
-    costOrganic: 13000,
-    totalTicks: 300,
+    prereqs: ['mil-t6', 'mil-t7-lock'],
   },
   {
     id: 'mil-t8-swarm',
     branch: 'MILITARY',
     tier: 8,
+    slot: 1,
     name: 'Saturation Swarm Algorithms',
     code: 'MIL-SSA',
     description: 'Dynamic mesh networking between inflight torpedoes timing impact synchronizations to overwhelm point defenses.',
@@ -504,6 +555,35 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 38000,
     costOrganic: 13000,
     totalTicks: 300,
+    prereqs: ['mil-t7-thermo'],
+  },
+  {
+    id: 'mil-t8-graser',
+    branch: 'MILITARY',
+    tier: 8,
+    slot: 2,
+    name: 'Heavy Graser Wave Amplifiers',
+    code: 'MIL-GWA',
+    description: 'Harmonic resonance feedback loops pumping high-energy photons into spinal mounts before beam discharge.',
+    effects: 'Heavy Graser DPS +20% and Terminal Armor Penetration.',
+    costMetallic: 38000,
+    costOrganic: 13000,
+    totalTicks: 300,
+    prereqs: ['mil-t7-ablation'],
+  },
+  {
+    id: 'mil-t8-shield',
+    branch: 'MILITARY',
+    tier: 8,
+    slot: 3,
+    name: 'Shield Overcharge Matrices',
+    code: 'MIL-SOM',
+    description: 'Emergency capacitor banks releasing instant energy floods to prevent shield collapse under concentrated fire.',
+    effects: 'Emergency Shield Burst & Barrier Stabilization.',
+    costMetallic: 38000,
+    costOrganic: 13000,
+    totalTicks: 300,
+    prereqs: ['mil-t5-shield', 'mil-t7-damagecontrol'],
   },
 
   // --- TIER 9 (Citadel Titanium & Antimatter Infusion) ---
@@ -511,6 +591,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t9-belts',
     branch: 'MILITARY',
     tier: 9,
+    slot: 0,
     name: 'Hardened Citadel Titanium Belts',
     code: 'MIL-CTB',
     description: 'Layered hyper-dense forged titanium armor belts encasing reactor modules and command citadels.',
@@ -518,23 +599,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 60000,
     costOrganic: 20000,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t9-jamming',
-    branch: 'MILITARY',
-    tier: 9,
-    name: 'Tachyon Countermeasure Jamming',
-    code: 'MIL-TCJ',
-    description: 'High-intensity broadband sensor blinding arrays scrambling terminal guidance seekers on hostile ordnance.',
-    effects: 'Enemy Missile Miss Chance & ECM Jamming Radius.',
-    costMetallic: 60000,
-    costOrganic: 20000,
-    totalTicks: 300,
+    prereqs: ['mil-t8'],
   },
   {
     id: 'mil-t9-antimatter',
     branch: 'MILITARY',
     tier: 9,
+    slot: 1,
     name: 'Antimatter Warhead Infusion',
     code: 'MIL-AWI',
     description: 'Micro-containment magnetic pods carrying anti-protons for devastating matter-annihilation detonation blasts.',
@@ -542,11 +613,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 60000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['mil-t8-swarm'],
   },
   {
     id: 'mil-t9-coolant',
     branch: 'MILITARY',
     tier: 9,
+    slot: 2,
     name: 'High-Efficiency Coolant Loops',
     code: 'MIL-HCL',
     description: 'Cryogenic superfluid circulation conduits rapidly dissipating thermal buildup from sustained laser fire.',
@@ -554,6 +627,21 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 60000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['mil-t8-graser'],
+  },
+  {
+    id: 'mil-t9-jamming',
+    branch: 'MILITARY',
+    tier: 9,
+    slot: 3,
+    name: 'Tachyon Countermeasure Jamming',
+    code: 'MIL-TCJ',
+    description: 'High-intensity broadband sensor blinding arrays scrambling terminal guidance seekers on hostile ordnance.',
+    effects: 'Enemy Missile Miss Chance & ECM Jamming Radius.',
+    costMetallic: 60000,
+    costOrganic: 20000,
+    totalTicks: 300,
+    prereqs: ['mil-t8-shield'],
   },
 
   // --- TIER 10 (APEX ROW: Dreadnoughts & Nova Salvos) ---
@@ -561,6 +649,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'mil-t10',
     branch: 'MILITARY',
     tier: 10,
+    slot: 0,
     name: 'Dreadnought Strategic Protocol',
     code: 'MIL-DSP',
     description: 'Apex capital fleet doctrine authorizing titan-class Dreadnought hulls with synchronized broadside batteries and fleet command suites.',
@@ -568,11 +657,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 96000,
     costOrganic: 32000,
     totalTicks: 300,
+    prereqs: ['mil-t8', 'mil-t9-belts'],
+    disabledForFactions: ['LIAAL'],
+    disabledReason: 'Incompatible Foreign Hull — Liaal Consortium peaks at Tier VIII H-WS Heavy Arsenal Freighters (foreign Dreadnoughts require Allied Proxy Shipyards).',
   },
   {
     id: 'mil-t10-nova',
     branch: 'MILITARY',
     tier: 10,
+    slot: 1,
     name: 'Nova-Class Salvo Doctrine',
     code: 'MIL-NSD',
     description: 'Fleet-wide coordinated barrage firing protocol saturating targets with catastrophic synchronized missile barrages.',
@@ -580,23 +673,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 90000,
     costOrganic: 30000,
     totalTicks: 300,
-  },
-  {
-    id: 'mil-t10-invuln',
-    branch: 'MILITARY',
-    tier: 10,
-    name: 'Invulnerability Field Harmonics',
-    code: 'MIL-IFH',
-    description: 'Multi-layered graviton deflection envelopes creating near-impenetrable barrier envelopes against concentrated bombardments.',
-    effects: 'Shield Maximum Clamp +30% Apex buffer across all warship shields.',
-    costMetallic: 90000,
-    costOrganic: 30000,
-    totalTicks: 300,
+    prereqs: ['mil-t9-antimatter'],
   },
   {
     id: 'mil-t10-frames',
     branch: 'MILITARY',
     tier: 10,
+    slot: 2,
     name: 'Armored Megastructure Frames',
     code: 'MIL-AMF',
     description: 'Super-dense planetary and orbital fortress framing reinforced with hyper-alloy girders and automated repair gantries.',
@@ -604,6 +687,21 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 90000,
     costOrganic: 30000,
     totalTicks: 300,
+    prereqs: ['mil-t9-belts', 'mil-t9-coolant'],
+  },
+  {
+    id: 'mil-t10-invuln',
+    branch: 'MILITARY',
+    tier: 10,
+    slot: 3,
+    name: 'Invulnerability Field Harmonics',
+    code: 'MIL-IFH',
+    description: 'Multi-layered graviton deflection envelopes creating near-impenetrable barrier envelopes against concentrated bombardments.',
+    effects: 'Shield Maximum Clamp +30% Apex buffer across all warship shields.',
+    costMetallic: 90000,
+    costOrganic: 30000,
+    totalTicks: 300,
+    prereqs: ['mil-t8-shield', 'mil-t9-jamming'],
   },
 
   // =======================================================================
@@ -615,6 +713,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t1',
     branch: 'CIVILIAN',
     tier: 1,
+    slot: 0,
     name: 'Basic Ore Processing',
     code: 'CIV-BOP',
     description: 'Centrifugal separator filters and magnetic hoppers expediting raw mineral discharge into orbital docking ports.',
@@ -622,11 +721,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 500,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'civ-t1-scaffold',
     branch: 'CIVILIAN',
     tier: 1,
+    slot: 1,
     name: 'Composite Structural Scaffolding',
     code: 'CIV-CSS',
     description: 'Pre-stressed interlocking carbon composite frames enabling rapid assembly of orbital infrastructure.',
@@ -634,11 +735,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 500,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'civ-t1-trade',
     branch: 'CIVILIAN',
     tier: 1,
+    slot: 2,
     name: 'Civic Trade Registry',
     code: 'CIV-CTR',
     description: 'Standardized corporate tariffs and barter ledgers tracking commercial trade credits and orbital tariffs.',
@@ -646,11 +749,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 500,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'civ-t1-cargo',
     branch: 'CIVILIAN',
     tier: 1,
+    slot: 3,
     name: 'Light Cargo Pods',
     code: 'CIV-LCP',
     description: 'Expandable pressurized container racks fitted along utility ship keels to increase dry mineral hold capacities.',
@@ -658,6 +763,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 500,
     totalTicks: 300,
+    prereqs: [],
   },
 
   // --- TIER 2 (Orbital Smelting & Assembly) ---
@@ -665,6 +771,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t2',
     branch: 'CIVILIAN',
     tier: 2,
+    slot: 0,
     name: 'Orbital Refinery Protocol',
     code: 'CIV-ORP',
     description: 'Standardized zero-g smelter architectures with high-volume continuous mineral cracking crucibles.',
@@ -672,11 +779,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 800,
     costOrganic: 1000,
     totalTicks: 300,
+    prereqs: ['civ-t1'],
   },
   {
     id: 'civ-t2-arms',
     branch: 'CIVILIAN',
     tier: 2,
+    slot: 1,
     name: 'Automated Assembly Arms',
     code: 'CIV-AAA',
     description: 'Hydraulic gantry arrays and optical rivet manipulators accelerating vessel construction inside HQ slipways.',
@@ -684,11 +793,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 800,
     costOrganic: 1000,
     totalTicks: 300,
+    prereqs: ['civ-t1-scaffold'],
   },
   {
     id: 'civ-t2-smelt',
     branch: 'CIVILIAN',
     tier: 2,
+    slot: 2,
     name: 'Alloy Smelting Techniques',
     code: 'CIV-AST',
     description: 'Thermal flux control isolating titanium-iron precipitates during zero-g induction smelting.',
@@ -696,11 +807,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 800,
     costOrganic: 1000,
     totalTicks: 300,
+    prereqs: ['civ-t1-trade'],
   },
   {
     id: 'civ-t2-hydro',
     branch: 'CIVILIAN',
     tier: 2,
+    slot: 3,
     name: 'Organic Hydro-Vats',
     code: 'CIV-OHV',
     description: 'Pressurized bioreactor vats cultivating photosynthetic algae and synthetic proteins in zero gravity.',
@@ -708,6 +821,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 800,
     costOrganic: 1000,
     totalTicks: 300,
+    prereqs: ['civ-t1-cargo'],
   },
 
   // --- TIER 3 (Deep-Vein Extraction & Administration) ---
@@ -715,6 +829,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t3-drills',
     branch: 'CIVILIAN',
     tier: 3,
+    slot: 0,
     name: 'Deep-Vein Core Drills',
     code: 'CIV-DVD',
     description: 'Tritanium-carbide rotary boreheads vibrating at resonant frequencies to fracture dense asteroidal core nodules.',
@@ -722,11 +837,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1500,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['civ-t2'],
   },
   {
     id: 'civ-t3-sort',
     branch: 'CIVILIAN',
     tier: 3,
+    slot: 1,
     name: 'Automated Freight Sorting',
     code: 'CIV-AFS',
     description: 'Optical mass spectrometers sorting incoming mineral chunks prior to thermal chamber insertion.',
@@ -734,23 +851,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1500,
     costOrganic: 1800,
     totalTicks: 300,
-  },
-  {
-    id: 'civ-t3-fuel',
-    branch: 'CIVILIAN',
-    tier: 3,
-    name: 'Expanded Fuel Bunkers',
-    code: 'CIV-EFB',
-    description: 'Cryogenic hydrogen tanks and enriched reaction mass manifolds sustaining higher burn accelerations.',
-    effects: 'Logistics Vessel Max Speed +15%.',
-    costMetallic: 1500,
-    costOrganic: 1800,
-    totalTicks: 300,
+    prereqs: ['civ-t2-arms'],
   },
   {
     id: 'civ-t3-admin',
     branch: 'CIVILIAN',
     tier: 3,
+    slot: 2,
     name: 'Civic Administrative Core',
     code: 'CIV-CAC',
     description: 'Decentralized administrative algorithms optimizing energy distribution grids and structure maintenance cycles.',
@@ -758,6 +865,21 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1500,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['civ-t2-smelt'],
+  },
+  {
+    id: 'civ-t3-fuel',
+    branch: 'CIVILIAN',
+    tier: 3,
+    slot: 3,
+    name: 'Expanded Fuel Bunkers',
+    code: 'CIV-EFB',
+    description: 'Cryogenic hydrogen tanks and enriched reaction mass manifolds sustaining higher burn accelerations.',
+    effects: 'Logistics Vessel Max Speed +15%.',
+    costMetallic: 1500,
+    costOrganic: 1800,
+    totalTicks: 300,
+    prereqs: ['civ-t2-hydro'],
   },
 
   // --- TIER 4 (Catalytic Smelting & Nanite Repairs) ---
@@ -765,6 +887,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t4',
     branch: 'CIVILIAN',
     tier: 4,
+    slot: 0,
     name: 'Catalytic Refining Loops',
     code: 'CIV-CRL',
     description: 'Closed-cycle gaseous chemical catalysts reducing thermal dissipation loss during heavy mineral cracking.',
@@ -772,23 +895,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 3200,
     totalTicks: 300,
-  },
-  {
-    id: 'civ-t4-nanite',
-    branch: 'CIVILIAN',
-    tier: 4,
-    name: 'Nanite Construction Swarms',
-    code: 'CIV-NCS',
-    description: 'Microscopic robotic swarms repairing damaged plating and accelerating scaffold weld completions.',
-    effects: 'Builder Repair Rate +25%.',
-    costMetallic: 2500,
-    costOrganic: 3200,
-    totalTicks: 300,
+    prereqs: ['civ-t2', 'civ-t3-drills'],
   },
   {
     id: 'civ-t4-slipway',
     branch: 'CIVILIAN',
     tier: 4,
+    slot: 1,
     name: 'Industrial Heavy Slipways',
     code: 'CIV-IHS',
     description: 'Reinforced magnetic cradles and parallel rail gantries installed across dedicated shipyard stations.',
@@ -796,11 +909,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 3200,
     totalTicks: 300,
+    prereqs: ['civ-t2-arms', 'civ-t3-sort'],
+  },
+  {
+    id: 'civ-t4-nanite',
+    branch: 'CIVILIAN',
+    tier: 4,
+    slot: 2,
+    name: 'Nanite Construction Swarms',
+    code: 'CIV-NCS',
+    description: 'Microscopic robotic swarms repairing damaged plating and accelerating scaffold weld completions.',
+    effects: 'Builder Repair Rate +25%.',
+    costMetallic: 2500,
+    costOrganic: 3200,
+    totalTicks: 300,
+    prereqs: ['civ-t3-admin'],
   },
   {
     id: 'civ-t4-silo',
     branch: 'CIVILIAN',
     tier: 4,
+    slot: 3,
     name: 'High-Capacity Silo Storage',
     code: 'CIV-HCS',
     description: 'Pressurized orbital storage domes and sub-surface caverns expanding bulk metallic and organic reserves.',
@@ -808,6 +937,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 2500,
     costOrganic: 3200,
     totalTicks: 300,
+    prereqs: ['civ-t3-fuel'],
   },
 
   // --- TIER 5 (Bulk Freight & Advanced Biospheres) ---
@@ -815,6 +945,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t5',
     branch: 'CIVILIAN',
     tier: 5,
+    slot: 0,
     name: 'Bulk Ore Freighters',
     code: 'CIV-BOF',
     description: 'Super-sized modular cargo compartments fitted to commercial tenders and transport craft.',
@@ -822,11 +953,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4000,
     costOrganic: 5000,
     totalTicks: 300,
+    prereqs: ['civ-t4'],
   },
   {
     id: 'civ-t5-thermal',
     branch: 'CIVILIAN',
     tier: 5,
+    slot: 1,
     name: 'Thermal Smelting Chambers',
     code: 'CIV-TSC',
     description: 'High-containment electromagnetic crucibles sustaining plasma temperatures to separate rare heavy elements.',
@@ -834,11 +967,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4000,
     costOrganic: 5000,
     totalTicks: 300,
+    prereqs: ['civ-t4-slipway'],
   },
   {
     id: 'civ-t5-hydro',
     branch: 'CIVILIAN',
     tier: 5,
+    slot: 2,
     name: 'Advanced Hydroponic Biospheres',
     code: 'CIV-AHB',
     description: 'Multi-tiered aeroponic biomes and genetic accelerated flora generating abundant bio-organic matter.',
@@ -846,11 +981,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4000,
     costOrganic: 5000,
     totalTicks: 300,
+    prereqs: ['civ-t4-nanite'],
   },
   {
     id: 'civ-t5-routing',
     branch: 'CIVILIAN',
     tier: 5,
+    slot: 3,
     name: 'System Logistics Routing',
     code: 'CIV-SLR',
     description: 'Slingshot flight corridors and navigational beacon relays reducing transit time across deep gravity wells.',
@@ -858,6 +995,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4000,
     costOrganic: 5000,
     totalTicks: 300,
+    prereqs: ['civ-t4-silo'],
   },
 
   // --- TIER 6 (Arc Furnaces & Automated Gantries) ---
@@ -865,6 +1003,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t6',
     branch: 'CIVILIAN',
     tier: 6,
+    slot: 0,
     name: 'Heavy Metallurgical Arc Furnaces',
     code: 'CIV-HMA',
     description: 'High-energy plasma arc torches melting down dense asteroidal iron and refractory rare-earth metals.',
@@ -872,11 +1011,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5500,
     costOrganic: 6800,
     totalTicks: 300,
+    prereqs: ['civ-t4', 'civ-t5'],
   },
   {
     id: 'civ-t6-gantries',
     branch: 'CIVILIAN',
     tier: 6,
+    slot: 1,
     name: 'Automated Repair Gantries',
     code: 'CIV-ARG',
     description: 'Dockside laser welders and repair arms servicing docked friendly ships without requiring active builder focus.',
@@ -884,11 +1025,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5500,
     costOrganic: 6800,
     totalTicks: 300,
+    prereqs: ['civ-t4-slipway', 'civ-t5-thermal'],
   },
   {
     id: 'civ-t6-habitat',
     branch: 'CIVILIAN',
     tier: 6,
+    slot: 2,
     name: 'Modular Habitat Construction',
     code: 'CIV-MHC',
     description: 'Interchangeable pre-fabricated hull modules streamlining the fabrication costs of orbital stations.',
@@ -896,11 +1039,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5500,
     costOrganic: 6800,
     totalTicks: 300,
+    prereqs: ['civ-t5-hydro'],
   },
   {
     id: 'civ-t6-salvage',
     branch: 'CIVILIAN',
     tier: 6,
+    slot: 3,
     name: 'Deep-Space Salvage Arrays',
     code: 'CIV-DSS',
     description: 'Tractor beams and magnetic scrap sweepers recovering valuable metallics from wrecked hulls and station debris.',
@@ -908,6 +1053,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 5500,
     costOrganic: 6800,
     totalTicks: 300,
+    prereqs: ['civ-t5-routing'],
   },
 
   // --- TIER 7 (Strip-Mining & Heavy Drydocks) ---
@@ -915,6 +1061,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t7',
     branch: 'CIVILIAN',
     tier: 7,
+    slot: 0,
     name: 'Automated Strip-Mining Matrix',
     code: 'CIV-ASM',
     description: 'Coordinated autonomous drone swarms stripping entire asteroid faces with resonant plasma cutters.',
@@ -922,11 +1069,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 7000,
     costOrganic: 8800,
     totalTicks: 300,
+    prereqs: ['civ-t6'],
   },
   {
     id: 'civ-t7-drydocks',
     branch: 'CIVILIAN',
     tier: 7,
+    slot: 1,
     name: 'Heavy Industrial Drydocks',
     code: 'CIV-HID',
     description: 'Expanded drydock berths equipped with tandem crane bridges speeding up capital warship construction.',
@@ -934,11 +1083,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 7000,
     costOrganic: 8800,
     totalTicks: 300,
+    prereqs: ['civ-t6-gantries'],
   },
   {
     id: 'civ-t7-plasma',
     branch: 'CIVILIAN',
     tier: 7,
+    slot: 2,
     name: 'Plasma Smelting Torches',
     code: 'CIV-PST',
     description: 'Ultra-high-temperature plasma injectors vaporizing mineral impurities and doubling reaction chamber throughput.',
@@ -946,11 +1097,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 7000,
     costOrganic: 8800,
     totalTicks: 300,
+    prereqs: ['civ-t6-habitat'],
   },
   {
     id: 'civ-t7-vaults',
     branch: 'CIVILIAN',
     tier: 7,
+    slot: 3,
     name: 'Cryogenic Stockpile Vaults',
     code: 'CIV-CSV',
     description: 'Deep cryogenic vacuum vaults condensing gas stocks and compactly storing solid resource ingots.',
@@ -958,6 +1111,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 7000,
     costOrganic: 8800,
     totalTicks: 300,
+    prereqs: ['civ-t4-silo', 'civ-t6-salvage'],
   },
 
   // --- TIER 8 (Logistics Highways & Nanite Synthesizers) ---
@@ -965,6 +1119,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t8',
     branch: 'CIVILIAN',
     tier: 8,
+    slot: 0,
     name: 'Orbital Logistics Network',
     code: 'CIV-OLN',
     description: 'Integrated cargo drone highways and sub-light delivery capsules connecting all sovereign outposts.',
@@ -972,23 +1127,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 9000,
     costOrganic: 11500,
     totalTicks: 300,
-  },
-  {
-    id: 'civ-t8-synth',
-    branch: 'CIVILIAN',
-    tier: 8,
-    name: 'Nanite Material Synthesizers',
-    code: 'CIV-NMS',
-    description: 'Molecular 3D printers transmuting ambient solar matter and space dust into high-tensile structural metallics.',
-    effects: 'Passive Metallic Production +5.0/s.',
-    costMetallic: 9000,
-    costOrganic: 11500,
-    totalTicks: 300,
+    prereqs: ['civ-t6', 'civ-t7'],
   },
   {
     id: 'civ-t8-drones',
     branch: 'CIVILIAN',
     tier: 8,
+    slot: 1,
     name: 'Autonomous Drone Management',
     code: 'CIV-ADM',
     description: 'Centralized task neural cores granting autonomous builders the capability to handle multiple scaffold queues.',
@@ -996,11 +1141,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 9000,
     costOrganic: 11500,
     totalTicks: 300,
+    prereqs: ['civ-t7-drydocks'],
+  },
+  {
+    id: 'civ-t8-synth',
+    branch: 'CIVILIAN',
+    tier: 8,
+    slot: 2,
+    name: 'Nanite Material Synthesizers',
+    code: 'CIV-NMS',
+    description: 'Molecular 3D printers transmuting ambient solar matter and space dust into high-tensile structural metallics.',
+    effects: 'Passive Metallic Production +5.0/s.',
+    costMetallic: 9000,
+    costOrganic: 11500,
+    totalTicks: 300,
+    prereqs: ['civ-t7-plasma'],
   },
   {
     id: 'civ-t8-heatsinks',
     branch: 'CIVILIAN',
     tier: 8,
+    slot: 3,
     name: 'Extreme-Temp Heat Sinks',
     code: 'CIV-ETHS',
     description: 'Liquid helium radiator panels dissipating excess thermal buildup, allowing refineries to run without thermal throttling.',
@@ -1008,6 +1169,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 9000,
     costOrganic: 11500,
     totalTicks: 300,
+    prereqs: ['civ-t7-vaults'],
   },
 
   // --- TIER 9 (Industrial Nanites & Antimatter Refining) ---
@@ -1015,6 +1177,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t9',
     branch: 'CIVILIAN',
     tier: 9,
+    slot: 0,
     name: 'Industrial Nanite Assembly',
     code: 'CIV-INA',
     description: 'Self-replicating constructor nanites rapidly weaving structural armor ribs and conduits in real time.',
@@ -1022,11 +1185,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 12000,
     costOrganic: 15000,
     totalTicks: 300,
+    prereqs: ['civ-t8'],
   },
   {
     id: 'civ-t9-antimatter',
     branch: 'CIVILIAN',
     tier: 9,
+    slot: 1,
     name: 'Antimatter Refining Protocols',
     code: 'CIV-ARP',
     description: 'Catalytic converters extracting concentrated antimatter fuel isotopes directly from asteroidal core minerals.',
@@ -1034,11 +1199,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 12000,
     costOrganic: 15000,
     totalTicks: 300,
+    prereqs: ['civ-t8-drones'],
   },
   {
     id: 'civ-t9-freighters',
     branch: 'CIVILIAN',
     tier: 9,
+    slot: 2,
     name: 'Macro-Scale Cargo Freighters',
     code: 'CIV-MCF',
     description: 'Super-reinforced magnetic containment bulkheads doubling the mineral cargo hold volume of all autonomous mining craft.',
@@ -1046,11 +1213,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 12000,
     costOrganic: 15000,
     totalTicks: 300,
+    prereqs: ['civ-t8-synth'],
   },
   {
     id: 'civ-t9-highways',
     branch: 'CIVILIAN',
     tier: 9,
+    slot: 3,
     name: 'System Orbital Highway Relays',
     code: 'CIV-SOH',
     description: 'Continuous graviton induction conduits accelerating civilian tenders, freighters, and logistics vessels between orbits.',
@@ -1058,6 +1227,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 12000,
     costOrganic: 15000,
     totalTicks: 300,
+    prereqs: ['civ-t8-heatsinks'],
   },
 
   // --- TIER 10 (Apex Industry & Megastructure Engineering) ---
@@ -1065,6 +1235,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'civ-t10',
     branch: 'CIVILIAN',
     tier: 10,
+    slot: 0,
     name: 'Deep-Core Antimatter Siphon',
     code: 'CIV-DAS',
     description: 'Stellar and planetary deep-core siphons tapping primordial antimatter streams for virtually boundless refining energy.',
@@ -1072,11 +1243,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 15000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['civ-t8', 'civ-t9'],
   },
   {
     id: 'civ-t10-matrices',
     branch: 'CIVILIAN',
     tier: 10,
+    slot: 1,
     name: 'Self-Replicating Constructor Matrices',
     code: 'CIV-SCM',
     description: 'Autonomous nanite lattices that self-assemble orbital scaffolding without requiring builder tenders on site.',
@@ -1084,11 +1257,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 15000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['civ-t9', 'civ-t9-antimatter'],
   },
   {
     id: 'civ-t10-stockpile',
     branch: 'CIVILIAN',
     tier: 10,
+    slot: 2,
     name: 'Post-Scarcity Stockpile Protocols',
     code: 'CIV-PSP',
     description: 'Complete closed-loop atomic matter recombination cutting the resource bill of all ships, structures, and upgrades.',
@@ -1096,11 +1271,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 15000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['civ-t9-freighters'],
   },
   {
     id: 'civ-t10-megastructure',
     branch: 'CIVILIAN',
     tier: 10,
+    slot: 3,
     name: 'System Megastructure Engineering',
     code: 'CIV-SME',
     description: 'Unlocks hyper-scale orbital megaproject blueprints for planetary-scale refineries and massive trade archologies.',
@@ -1108,15 +1285,17 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 15000,
     costOrganic: 20000,
     totalTicks: 300,
+    prereqs: ['civ-t9-highways'],
   },
 
   // =======================================================================
-  // 3. EXPANSION BRANCH (EXC) - Colonization, Sensors, Gravity Control (10 Nodes)
+  // 3. EXPANSION BRANCH (EXC) - Colonization, Sensors, Gravity Control (40 Nodes)
   // =======================================================================
   {
     id: 'exp-t1',
     branch: 'EXPANSION',
     tier: 1,
+    slot: 0,
     name: 'Terran Habitation Standards',
     code: 'EXP-THS',
     description: 'Standardized atmospheric shelters, biospheric environmental filters, and surface lifecycle infrastructure establishing sovereign Terran planetary footholds.',
@@ -1124,11 +1303,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 400,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'exp-t1-outpost',
     branch: 'EXPANSION',
     tier: 1,
+    slot: 1,
     name: 'Orbital Outpost Blueprints',
     code: 'EXP-OOB',
     description: 'Prefabricated deep-space framework allowing forward deployment of sensor relays and micro-depot platforms.',
@@ -1136,11 +1317,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 400,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'exp-t1-radar',
     branch: 'EXPANSION',
     tier: 1,
+    slot: 2,
     name: 'Basic Radar Relays',
     code: 'EXP-BRR',
     description: 'Long-wavelength radar transceivers boosting tactical perimeter detection across orbital approaches.',
@@ -1148,11 +1331,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 400,
     totalTicks: 300,
+    prereqs: [],
   },
   {
     id: 'exp-t1-scout',
     branch: 'EXPANSION',
     tier: 1,
+    slot: 3,
     name: 'Scout Vessel Slipway Tuning',
     code: 'EXP-SST',
     description: 'Calibrated thruster manifolds and stripped structural bulkheads accelerating light reconnaissance vessels.',
@@ -1160,6 +1345,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 400,
     costOrganic: 400,
     totalTicks: 300,
+    prereqs: [],
   },
 
   // Tier 2
@@ -1167,6 +1353,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t2-desert',
     branch: 'EXPANSION',
     tier: 2,
+    slot: 0,
     name: 'Desert & Arid World Settlement',
     code: 'EXP-DAS',
     description: 'Atmospheric moisture condensers and heavy particulate dust sealing for hostile arid and desert world settlement.',
@@ -1174,11 +1361,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 900,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['exp-t1'],
   },
   {
     id: 'exp-t2',
     branch: 'EXPANSION',
     tier: 2,
+    slot: 1,
     name: 'Forward Outpost Blueprints',
     code: 'EXP-FOB',
     description: 'Deployable modular micro-depots providing forward sensor relays, emergency docking clamps, and repair slipways.',
@@ -1186,11 +1375,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 900,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['exp-t1-outpost'],
   },
   {
     id: 'exp-t2-filter',
     branch: 'EXPANSION',
     tier: 2,
+    slot: 2,
     name: 'Passive Sensor Filters',
     code: 'EXP-PSF',
     description: 'Algorithmic signal noise filters stripping background cosmic radiation to resolve distant mass contacts.',
@@ -1198,11 +1389,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 900,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['exp-t1-radar'],
   },
   {
     id: 'exp-t2-survey',
     branch: 'EXPANSION',
     tier: 2,
+    slot: 3,
     name: 'Planetary Survey Scanners',
     code: 'EXP-PSS',
     description: 'Sub-surface orbital gravimetric scanners detecting high-density mineral veins and geothermal fissures.',
@@ -1210,6 +1403,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 900,
     costOrganic: 900,
     totalTicks: 300,
+    prereqs: ['exp-t1-scout'],
   },
 
   // Tier 3
@@ -1217,6 +1411,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t3-ice',
     branch: 'EXPANSION',
     tier: 3,
+    slot: 0,
     name: 'Ice & Glacial World Settlement',
     code: 'EXP-IGS',
     description: 'Thermal exchange foundations and sub-glacial heating grids engineered for permafrost and cryo-world colonization.',
@@ -1224,11 +1419,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1800,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['exp-t2-desert'],
   },
   {
     id: 'exp-t3-beacon',
     branch: 'EXPANSION',
     tier: 3,
+    slot: 1,
     name: 'Deep-Space Beacon Arrays',
     code: 'EXP-DBA',
     description: 'Autonomous navigation beacons transmitting real-time gravitational shear telemetry to accelerate tactical jumps.',
@@ -1236,11 +1433,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1800,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['exp-t2'],
   },
   {
     id: 'exp-t3-moisture',
     branch: 'EXPANSION',
     tier: 3,
+    slot: 2,
     name: 'Atmospheric Moisture Harvesting',
     code: 'EXP-AMH',
     description: 'High-efficiency vapor extractors and closed-loop hydrospheres boosting planetary colony growth rates.',
@@ -1248,11 +1447,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1800,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['exp-t2-filter'],
   },
   {
     id: 'exp-t3-tether',
     branch: 'EXPANSION',
     tier: 3,
+    slot: 3,
     name: 'Orbital Mooring Tether Engineering',
     code: 'EXP-OMT',
     description: 'Reinforced electromagnetic tension cables allowing stable orbital structure mooring further out from gravity cores.',
@@ -1260,6 +1461,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 1800,
     costOrganic: 1800,
     totalTicks: 300,
+    prereqs: ['exp-t2-survey'],
   },
 
   // Tier 4
@@ -1267,6 +1469,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t4-volcanic',
     branch: 'EXPANSION',
     tier: 4,
+    slot: 0,
     name: 'Volcanic & Ash World Settlement',
     code: 'EXP-VAS',
     description: 'Refractory ceramic plating, tectonic dampeners, and magma heat shields enabling survival on pyroclastic worlds.',
@@ -1274,11 +1477,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 3000,
     costOrganic: 3000,
     totalTicks: 300,
+    prereqs: ['exp-t3-ice'],
   },
   {
     id: 'exp-t4',
     branch: 'EXPANSION',
     tier: 4,
+    slot: 1,
     name: 'Sub-Surface Habitation Modules',
     code: 'EXP-SHM',
     description: 'Pressurized subterranean complexes shielding colonists from cosmic radiation and severe temperature deltas.',
@@ -1286,11 +1491,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 3000,
     costOrganic: 3000,
     totalTicks: 300,
+    prereqs: ['exp-t3-beacon'],
   },
   {
     id: 'exp-t4-sensor2',
     branch: 'EXPANSION',
     tier: 4,
+    slot: 2,
     name: 'Sensor Network Enhancements II',
     code: 'EXP-SN2',
     description: 'Cascading multi-band antenna arrays improving both active pulse targeting and passive contact triangulation.',
@@ -1298,11 +1505,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 3000,
     costOrganic: 3000,
     totalTicks: 300,
+    prereqs: ['exp-t2-filter', 'exp-t3-moisture'],
   },
   {
     id: 'exp-t4-clamps',
     branch: 'EXPANSION',
     tier: 4,
+    slot: 3,
     name: 'Deep Asteroid Mooring Clamps',
     code: 'EXP-AMC',
     description: 'Pneumatic anchor harpoons and counter-torque gyros securing facilities into low-mass tumbling asteroids.',
@@ -1310,6 +1519,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 3000,
     costOrganic: 3000,
     totalTicks: 300,
+    prereqs: ['exp-t3-tether'],
   },
 
   // Tier 5
@@ -1317,6 +1527,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t5-gas',
     branch: 'EXPANSION',
     tier: 5,
+    slot: 0,
     name: 'Gas Giant Orbital Harvesting',
     code: 'EXP-GOH',
     description: 'Low-orbit skimming conduits capturing hydrogen, deuterium, and trace helium isotopes from gas giant upper decks.',
@@ -1324,23 +1535,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4500,
     costOrganic: 4500,
     totalTicks: 300,
-  },
-  {
-    id: 'exp-t5',
-    branch: 'EXPANSION',
-    tier: 5,
-    name: 'Tachyon Sensor Pickets',
-    code: 'EXP-TSP',
-    description: 'Coordinated radar pickets transmitting synchronized targeting vectors to defensive arrays and combat groups.',
-    effects: 'Active Radar Targeting Distance +20%.',
-    costMetallic: 4500,
-    costOrganic: 4500,
-    totalTicks: 300,
+    prereqs: ['exp-t4-volcanic'],
   },
   {
     id: 'exp-t5-geo',
     branch: 'EXPANSION',
     tier: 5,
+    slot: 1,
     name: 'Geothermal Colony Generators',
     code: 'EXP-GCG',
     description: 'Deep mantle heat taps converting planetary thermal differentials into industrial power.',
@@ -1348,11 +1549,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4500,
     costOrganic: 4500,
     totalTicks: 300,
+    prereqs: ['exp-t4'],
+  },
+  {
+    id: 'exp-t5',
+    branch: 'EXPANSION',
+    tier: 5,
+    slot: 2,
+    name: 'Tachyon Sensor Pickets',
+    code: 'EXP-TSP',
+    description: 'Coordinated radar pickets transmitting synchronized targeting vectors to defensive arrays and combat groups.',
+    effects: 'Active Radar Targeting Distance +20%.',
+    costMetallic: 4500,
+    costOrganic: 4500,
+    totalTicks: 300,
+    prereqs: ['exp-t4-sensor2'],
   },
   {
     id: 'exp-t5-shield',
     branch: 'EXPANSION',
     tier: 5,
+    slot: 3,
     name: 'Planetary Shield Arrays',
     code: 'EXP-PSA',
     description: 'Surface-projected energy deflector umbrellas dispersing orbital kinetic impacts and laser lances.',
@@ -1360,6 +1577,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 4500,
     costOrganic: 4500,
     totalTicks: 300,
+    prereqs: ['exp-t4-clamps'],
   },
 
   // Tier 6
@@ -1367,6 +1585,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t6-barren',
     branch: 'EXPANSION',
     tier: 6,
+    slot: 0,
     name: 'Barren & Airless Rock Exploitation',
     code: 'EXP-BAE',
     description: 'Pressurized geodesic dome cities and vacuum seals allowing colonization on airless lunar and barren basalt worlds.',
@@ -1374,11 +1593,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 6500,
     costOrganic: 6500,
     totalTicks: 300,
+    prereqs: ['exp-t4-volcanic', 'exp-t5-gas'],
   },
   {
     id: 'exp-t6',
     branch: 'EXPANSION',
     tier: 6,
+    slot: 1,
     name: 'Orbital Bastion Frameworks',
     code: 'EXP-OBF',
     description: 'Super-heavy orbital defense fortress blueprints mounting long-range missile silos and heavy point-defense arrays.',
@@ -1386,11 +1607,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 6500,
     costOrganic: 6500,
     totalTicks: 300,
+    prereqs: ['exp-t2', 'exp-t5-geo'],
   },
   {
     id: 'exp-t6-relays',
     branch: 'EXPANSION',
     tier: 6,
+    slot: 2,
     name: 'Deep-Space Tachyon Relays',
     code: 'EXP-DTR',
     description: 'High-frequency tachyon transponders that pierce stealth screening to resolve hull classifications in the fog.',
@@ -1398,11 +1621,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 6500,
     costOrganic: 6500,
     totalTicks: 300,
+    prereqs: ['exp-t5'],
   },
   {
     id: 'exp-t6-infra',
     branch: 'EXPANSION',
     tier: 6,
+    slot: 3,
     name: 'Planetary Heavy Infrastructure',
     code: 'EXP-PHI',
     description: 'Zoned orbital logistics corridors expanding the construction gantry envelope around developed colonies.',
@@ -1410,6 +1635,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 6500,
     costOrganic: 6500,
     totalTicks: 300,
+    prereqs: ['exp-t5-shield'],
   },
 
   // Tier 7
@@ -1417,6 +1643,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t7',
     branch: 'EXPANSION',
     tier: 7,
+    slot: 0,
     name: 'Oceanic & Greenhouse Terraforming',
     code: 'EXP-OGT',
     description: 'Atmospheric scrubbing processors and hydrosphere stabilization matrices expanding world carrying capacity.',
@@ -1424,11 +1651,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 8500,
     costOrganic: 8500,
     totalTicks: 300,
+    prereqs: ['exp-t6-barren'],
   },
   {
     id: 'exp-t7-probes',
     branch: 'EXPANSION',
     tier: 7,
+    slot: 1,
     name: 'Autonomous Survey Probes',
     code: 'EXP-ASP',
     description: 'Long-range autonomous micro-drones charting outer gravity wells and updating tactical nav-charts.',
@@ -1436,11 +1665,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 8500,
     costOrganic: 8500,
     totalTicks: 300,
+    prereqs: ['exp-t6'],
   },
   {
     id: 'exp-t7-sensor3',
     branch: 'EXPANSION',
     tier: 7,
+    slot: 2,
     name: 'Sensor Network Enhancements III',
     code: 'EXP-SN3',
     description: 'Next-generation phased-array interferometer dishes extending the fleet tactical horizon.',
@@ -1448,11 +1679,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 8500,
     costOrganic: 8500,
     totalTicks: 300,
+    prereqs: ['exp-t6-relays'],
   },
   {
     id: 'exp-t7-warp',
     branch: 'EXPANSION',
     tier: 7,
+    slot: 3,
     name: 'Gravity Well Warp Dampening',
     code: 'EXP-GWD',
     description: 'Harmonic subspace drag fields destabilizing hostile sublight drives inside allied planetary gravity wells.',
@@ -1460,25 +1693,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 8500,
     costOrganic: 8500,
     totalTicks: 300,
+    prereqs: ['exp-t6-infra'],
   },
 
   // Tier 8
   {
-    id: 'exp-t8',
-    branch: 'EXPANSION',
-    tier: 8,
-    name: 'Deep Space Tachyon Arrays',
-    code: 'EXP-DTA',
-    description: 'Hyperspatial tachyon sensor emitters penetrating nebula interference and deep space stealth screens.',
-    effects: 'Passive Sensor Range Doubled.',
-    costMetallic: 11000,
-    costOrganic: 11000,
-    totalTicks: 300,
-  },
-  {
     id: 'exp-t8-weather',
     branch: 'EXPANSION',
     tier: 8,
+    slot: 0,
     name: 'Planetary Weather Manipulation',
     code: 'EXP-PWM',
     description: 'Orbital ionizer satellites stabilizing planetary jet streams, eliminating catastrophic weather and boosting productivity.',
@@ -1486,23 +1709,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 11000,
     costOrganic: 11000,
     totalTicks: 300,
-  },
-  {
-    id: 'exp-t8-radar',
-    branch: 'EXPANSION',
-    tier: 8,
-    name: 'Orbital Deep Radar Nodes',
-    code: 'EXP-ODR',
-    description: 'Deep-space listening posts linked into real-time defense networks providing early warning of incoming incursions.',
-    effects: 'System-wide Early Warning Radar.',
-    costMetallic: 11000,
-    costOrganic: 11000,
-    totalTicks: 300,
+    prereqs: ['exp-t7'],
   },
   {
     id: 'exp-t8-domes',
     branch: 'EXPANSION',
     tier: 8,
+    slot: 1,
     name: 'Atmospheric Dome Megastructures',
     code: 'EXP-ADM',
     description: 'Continental-scale forcefields and macro-domes shielding entire hemispheres on hostile planetary bodies.',
@@ -1510,6 +1723,35 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 11000,
     costOrganic: 11000,
     totalTicks: 300,
+    prereqs: ['exp-t7-probes'],
+  },
+  {
+    id: 'exp-t8',
+    branch: 'EXPANSION',
+    tier: 8,
+    slot: 2,
+    name: 'Deep Space Tachyon Arrays',
+    code: 'EXP-DTA',
+    description: 'Hyperspatial tachyon sensor emitters penetrating nebula interference and deep space stealth screens.',
+    effects: 'Passive Sensor Range Doubled.',
+    costMetallic: 11000,
+    costOrganic: 11000,
+    totalTicks: 300,
+    prereqs: ['exp-t7-sensor3'],
+  },
+  {
+    id: 'exp-t8-radar',
+    branch: 'EXPANSION',
+    tier: 8,
+    slot: 3,
+    name: 'Orbital Deep Radar Nodes',
+    code: 'EXP-ODR',
+    description: 'Deep-space listening posts linked into real-time defense networks providing early warning of incoming incursions.',
+    effects: 'System-wide Early Warning Radar.',
+    costMetallic: 11000,
+    costOrganic: 11000,
+    totalTicks: 300,
+    prereqs: ['exp-t7-warp'],
   },
 
   // Tier 9
@@ -1517,6 +1759,7 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     id: 'exp-t9',
     branch: 'EXPANSION',
     tier: 9,
+    slot: 0,
     name: 'Extreme World Core Extraction',
     code: 'EXP-EWC',
     description: 'Deep mantle mag-conduits siphoning heavy super-metals directly from the molten cores of extreme planetary bodies.',
@@ -1524,23 +1767,13 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 14000,
     costOrganic: 14000,
     totalTicks: 300,
-  },
-  {
-    id: 'exp-t9-distort',
-    branch: 'EXPANSION',
-    tier: 9,
-    name: 'Gravity Distortion Sensors',
-    code: 'EXP-GDS',
-    description: 'Quantum gravimeters detecting minute micro-gravity disturbances caused by camouflaged vessels and phantom decoys.',
-    effects: 'Reveals Camouflaged / Cloaked Fleets.',
-    costMetallic: 14000,
-    costOrganic: 14000,
-    totalTicks: 300,
+    prereqs: ['exp-t8-weather'],
   },
   {
     id: 'exp-t9-beacons',
     branch: 'EXPANSION',
     tier: 9,
+    slot: 1,
     name: 'Extreme Range Hyperlane Beacons',
     code: 'EXP-ERH',
     description: 'High-output navigational lighthouses guiding capital warships across immense interplanetary void stretches.',
@@ -1548,11 +1781,27 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 14000,
     costOrganic: 14000,
     totalTicks: 300,
+    prereqs: ['exp-t3-beacon', 'exp-t8-domes'],
+  },
+  {
+    id: 'exp-t9-distort',
+    branch: 'EXPANSION',
+    tier: 9,
+    slot: 2,
+    name: 'Gravity Distortion Sensors',
+    code: 'EXP-GDS',
+    description: 'Quantum gravimeters detecting minute micro-gravity disturbances caused by camouflaged vessels and phantom decoys.',
+    effects: 'Reveals Camouflaged / Cloaked Fleets.',
+    costMetallic: 14000,
+    costOrganic: 14000,
+    totalTicks: 300,
+    prereqs: ['exp-t8'],
   },
   {
     id: 'exp-t9-sync',
     branch: 'EXPANSION',
     tier: 9,
+    slot: 3,
     name: 'Total Biosphere Synchronization',
     code: 'EXP-TBS',
     description: 'Full cybernetic and organic integration of continental colonies optimizing tax collections and economic yield.',
@@ -1560,49 +1809,15 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 14000,
     costOrganic: 14000,
     totalTicks: 300,
+    prereqs: ['exp-t8-radar'],
   },
 
   // Tier 10 (Apex Row)
   {
-    id: 'exp-t10',
-    branch: 'EXPANSION',
-    tier: 10,
-    name: 'Artificial Singularity Stabilization',
-    code: 'EXP-ASS',
-    description: 'Micro-singularity containment fields stabilizing artificial gravity well nodes across system space.',
-    effects: 'Gravity Well Anchor Extension Apex.',
-    costMetallic: 18000,
-    costOrganic: 18000,
-    totalTicks: 300,
-  },
-  {
-    id: 'exp-t10-solar',
-    branch: 'EXPANSION',
-    tier: 10,
-    name: 'Solar Core Radiation Shielding',
-    code: 'EXP-SRS',
-    description: 'Super-luminal magnetic deflector blankets allowing orbital structures to anchor deep inside the inner stellar corona.',
-    effects: 'Allows Mooring in Inner Solar Corona.',
-    costMetallic: 18000,
-    costOrganic: 18000,
-    totalTicks: 300,
-  },
-  {
-    id: 'exp-t10-grid',
-    branch: 'EXPANSION',
-    tier: 10,
-    name: 'Tachyon Omni-Sensory Grid',
-    code: 'EXP-TOS',
-    description: 'Apex sensor array synchronizing all system tachyon pulses to unveil full spatial awareness across every sector.',
-    effects: 'Complete System-Wide Vision Unveiled Apex.',
-    costMetallic: 18000,
-    costOrganic: 18000,
-    totalTicks: 300,
-  },
-  {
     id: 'exp-t10-genesis',
     branch: 'EXPANSION',
     tier: 10,
+    slot: 0,
     name: 'Planetary Genesis Protocols',
     code: 'EXP-PGP',
     description: 'Apex planetary geo-engineering protocols initiating complete biosphere genesis on lifeless rock worlds.',
@@ -1610,6 +1825,49 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costMetallic: 18000,
     costOrganic: 18000,
     totalTicks: 300,
+    prereqs: ['exp-t7', 'exp-t9'],
+  },
+  {
+    id: 'exp-t10',
+    branch: 'EXPANSION',
+    tier: 10,
+    slot: 1,
+    name: 'Artificial Singularity Stabilization',
+    code: 'EXP-ASS',
+    description: 'Micro-singularity containment fields stabilizing artificial gravity well nodes across system space.',
+    effects: 'Gravity Well Anchor Extension Apex.',
+    costMetallic: 18000,
+    costOrganic: 18000,
+    totalTicks: 300,
+    prereqs: ['exp-t9-beacons'],
+  },
+  {
+    id: 'exp-t10-grid',
+    branch: 'EXPANSION',
+    tier: 10,
+    slot: 2,
+    name: 'Tachyon Omni-Sensory Grid',
+    code: 'EXP-TOS',
+    description: 'Apex sensor array synchronizing all system tachyon pulses to unveil full spatial awareness across every sector.',
+    effects: 'Complete System-Wide Vision Unveiled Apex.',
+    costMetallic: 18000,
+    costOrganic: 18000,
+    totalTicks: 300,
+    prereqs: ['exp-t8', 'exp-t9-distort'],
+  },
+  {
+    id: 'exp-t10-solar',
+    branch: 'EXPANSION',
+    tier: 10,
+    slot: 3,
+    name: 'Solar Core Radiation Shielding',
+    code: 'EXP-SRS',
+    description: 'Super-luminal magnetic deflector blankets allowing orbital structures to anchor deep inside the inner stellar corona.',
+    effects: 'Allows Mooring in Inner Solar Corona.',
+    costMetallic: 18000,
+    costOrganic: 18000,
+    totalTicks: 300,
+    prereqs: ['exp-t9-sync'],
   },
 
   // =======================================================================
@@ -1773,6 +2031,8 @@ export const TECH_CATALOG: TechNodeDefinition[] = [
     costOrganic: 3000,
     totalTicks: 300,
     prereqs: [],
+    disabledForFactions: ['NOVAN', 'GARN', 'ALDONAH', 'LIAAL', 'KOVAK'],
+    disabledReason: 'Nomadic Doctrine Exclusive — Only Yestiri City-Ship HQ hulls mount mobile orbital research outrigger pods.',
   },
   {
     id: 'HQ_REF_T2',
@@ -2052,6 +2312,128 @@ export const RESEARCH_CATALOG: Readonly<Record<string, TechNodeDefinition>> = Ob
 );
 
 /**
+ * Checks if a technology node is incompatible/disabled for a specific faction
+ */
+export function isNodeDisabledForFaction(nodeId: string, faction: string = 'NOVAN'): boolean {
+  const node = RESEARCH_CATALOG[nodeId];
+  if (!node || !node.disabledForFactions) return false;
+  const facNorm = (faction || 'NOVAN').toUpperCase();
+  return node.disabledForFactions.includes(facNorm);
+}
+
+/**
+ * Checks if a technology node is unlocked at T=0 baseline for a specific faction
+ */
+export function isNodeBaselineForFaction(nodeId: string, faction: string = 'NOVAN'): boolean {
+  const node = RESEARCH_CATALOG[nodeId];
+  if (!node || !node.isBaselineForFactions) return false;
+  const facNorm = (faction || 'NOVAN').toUpperCase();
+  return node.isBaselineForFactions.includes(facNorm);
+}
+
+/**
+ * Resolves effective prerequisites for a node under a given faction, automatically bypassing
+ * any disabled hull unlock nodes and substituting their upstream active prerequisites.
+ */
+export function resolveEffectivePrereqs(
+  nodeId: string,
+  faction: string = 'NOVAN'
+): { prereqs: string[]; bypassed: string[] } {
+  const baseNode = RESEARCH_CATALOG[nodeId];
+  if (!baseNode || !baseNode.prereqs || baseNode.prereqs.length === 0) {
+    return { prereqs: [], bypassed: [] };
+  }
+
+  const facNorm = (faction || 'NOVAN').toUpperCase();
+  const effective: string[] = [];
+  const bypassed: string[] = [];
+  const visited = new Set<string>();
+
+  const collect = (reqIds: readonly string[]) => {
+    for (const reqId of reqIds) {
+      if (visited.has(reqId)) continue;
+      visited.add(reqId);
+      const reqNode = RESEARCH_CATALOG[reqId];
+      if (!reqNode) continue;
+
+      if (isNodeDisabledForFaction(reqId, facNorm)) {
+        if (!bypassed.includes(reqId)) bypassed.push(reqId);
+        if (reqNode.prereqs && reqNode.prereqs.length > 0) {
+          collect(reqNode.prereqs);
+        }
+      } else {
+        if (!effective.includes(reqId)) {
+          effective.push(reqId);
+        }
+      }
+    }
+  };
+
+  collect(baseNode.prereqs);
+  return { prereqs: effective, bypassed };
+}
+
+/**
+ * Computes all direct and transitive upstream prerequisites and downstream dependents for a node
+ * within its branch for hover highlighting in the Research Archive.
+ */
+export function getBranchDependencyTrace(
+  nodeId: string,
+  branchNodes: readonly TechNodeDefinition[]
+): {
+  directPrereqIds: Set<string>;
+  upstreamIds: Set<string>;
+  directDependentIds: Set<string>;
+  downstreamIds: Set<string>;
+} {
+  const directPrereqIds = new Set<string>();
+  const upstreamIds = new Set<string>();
+  const directDependentIds = new Set<string>();
+  const downstreamIds = new Set<string>();
+
+  const nodeMap = new Map<string, TechNodeDefinition>();
+  for (const n of branchNodes) {
+    if (n && n.id) nodeMap.set(n.id, n);
+  }
+
+  const target = nodeMap.get(nodeId);
+  if (!target) {
+    return { directPrereqIds, upstreamIds, directDependentIds, downstreamIds };
+  }
+
+  // 1. Walk upstream
+  const walkUp = (currId: string, isDirect: boolean) => {
+    const curr = nodeMap.get(currId);
+    if (!curr || !curr.prereqs) return;
+    for (const pId of curr.prereqs) {
+      if (isDirect) directPrereqIds.add(pId);
+      if (!upstreamIds.has(pId)) {
+        upstreamIds.add(pId);
+        walkUp(pId, false);
+      }
+    }
+  };
+  walkUp(nodeId, true);
+
+  // 2. Walk downstream
+  const walkDown = (currId: string, isDirect: boolean) => {
+    for (const n of branchNodes) {
+      if (!n || !n.prereqs) continue;
+      if (n.prereqs.includes(currId)) {
+        if (isDirect) directDependentIds.add(n.id);
+        if (!downstreamIds.has(n.id)) {
+          downstreamIds.add(n.id);
+          walkDown(n.id, false);
+        }
+      }
+    }
+  };
+  walkDown(nodeId, true);
+
+  return { directPrereqIds, upstreamIds, directDependentIds, downstreamIds };
+}
+
+/**
  * Precomputed, immutable 10-Tier x 4-Slot branch grids for zero-allocation UI rendering
  */
 function buildBranchGrid(branch: ResearchBranch): readonly (readonly (TechNodeDefinition | null)[])[] {
@@ -2070,7 +2452,7 @@ function buildBranchGrid(branch: ResearchBranch): readonly (readonly (TechNodeDe
   for (const node of branchNodes) {
     const tierIdx = Math.max(0, Math.min(9, node.tier - 1));
     const slotIdx = node.slot !== undefined ? node.slot : tierCounts[tierIdx];
-    if (slotIdx >= 0 && slotIdx < 4) {
+    if (slotIdx >= 0 && slotIdx < 4 && grid[tierIdx][slotIdx] === null) {
       grid[tierIdx][slotIdx] = node;
       tierCounts[tierIdx] = Math.max(tierCounts[tierIdx], slotIdx + 1);
     }
@@ -2136,7 +2518,10 @@ export function getTechCost(nodeId: string): {
 /**
  * O(1) direct lookup for tech prerequisites
  */
-export function getNodePrereqs(nodeId: string): readonly string[] {
+export function getNodePrereqs(nodeId: string, faction?: string): readonly string[] {
+  if (faction) {
+    return resolveEffectivePrereqs(nodeId, faction).prereqs;
+  }
   const node = RESEARCH_CATALOG[nodeId];
   if (!node) return EMPTY_PREREQS;
   if (node.prereqs) return node.prereqs;
@@ -2147,28 +2532,47 @@ export function getNodePrereqs(nodeId: string): readonly string[] {
  * O(1) direct lookup for tech definition by ID with optional faction context
  */
 export function getNode(nodeId: string, faction?: string): TechNodeDefinition | undefined {
-  if (faction && faction !== 'NOVAN') {
-    const catalog = getFactionTechCatalog(faction as any);
+  if (faction) {
+    const catalog = getFactionTechCatalog(faction);
     const found = catalog.find(n => n.id === nodeId);
     if (found) return found;
   }
   return RESEARCH_CATALOG[nodeId];
 }
 
+const FACTION_CATALOG_CACHE = new Map<string, TechNodeDefinition[]>();
+
 /**
- * Builds a faction-diverged technology catalog respecting lore, specialty, and balance
+ * Builds a faction-diverged technology catalog respecting lore, specialty, and balance,
+ * including automatic prerequisite re-linking around disabled incompatible hull unlock nodes.
  */
 export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefinition[] {
-  if (!faction || faction === 'NOVAN') {
-    return TECH_CATALOG;
-  }
+  const facNorm = (faction || 'NOVAN').toUpperCase();
+  const cached = FACTION_CATALOG_CACHE.get(facNorm);
+  if (cached) return cached;
 
-  const facNorm = faction.toUpperCase();
+  const catalog = TECH_CATALOG.map((baseNode) => {
+    const { prereqs, bypassed } = resolveEffectivePrereqs(baseNode.id, facNorm);
+    const isDisabled = isNodeDisabledForFaction(baseNode.id, facNorm);
+    const isBaseline = isNodeBaselineForFaction(baseNode.id, facNorm);
 
-  return TECH_CATALOG.map((baseNode) => {
-    const node: TechNodeDefinition = { ...baseNode };
+    const node: TechNodeDefinition = {
+      ...baseNode,
+      prereqs,
+      bypassedPrereqIds: bypassed.length > 0 ? bypassed : undefined,
+      isDisabledForFaction: isDisabled,
+      isBaselineForFaction: isBaseline,
+    };
 
-    if (facNorm === 'GARN') {
+    if (facNorm === 'NOVAN') {
+      if (node.id === 'mil-t8') {
+        node.name = 'Battleship & Fleet Carrier [BB / CV] Blueprint';
+        node.effects = 'Unlocks BB Battleship & Novan-Exclusive CV Fleet Carrier Hulls in Heavy Shipyards.';
+      } else if (node.id === 'mil-t10') {
+        node.name = 'Dreadnought & Super-Carrier [DN / CVF] Protocol';
+        node.effects = 'Unlocks DN Dreadnought & Novan-Exclusive CVF Super-Carrier Apex Hulls.';
+      }
+    } else if (facNorm === 'GARN') {
       node.costMetallic = Math.round(node.costMetallic * 1.50);
       node.costOrganic = Math.round(node.costOrganic * 0.80);
       if (node.id === 'mil-t1') {
@@ -2176,7 +2580,10 @@ export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefini
         node.description = 'Heavily armored line escort chassis and integrated point-defense missile telemetry.';
       } else if (node.id === 'mil-t2') {
         node.name = 'Garn Unified Line Cruiser [CR] Certification';
-        node.effects = 'Unlocks Unified Garn Line Cruiser [CR] in Shipyards.';
+        node.effects = 'Unlocks Unified Garn Line Cruiser [CR] in Shipyards (replaces Light & Heavy Cruisers).';
+      } else if (node.id === 'mil-t4') {
+        node.name = 'Heavy Cruiser [CH] — Doctrine Bypass';
+        node.effects = 'BYPASSED: Garn unifies Light & Heavy Cruisers into the Tier II Unified Cruiser [CR].';
       } else if (node.id === 'mil-t5-torpedo') {
         node.name = 'Garn Intra-System Telemetry Grid';
         node.code = 'GARN-ITG';
@@ -2218,7 +2625,7 @@ export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefini
       if (node.id === 'mil-t1') {
         node.name = 'Yestiri Destroyer Hull (Baseline Active)';
         node.description = 'Annular ring chassis with open center; foundational escort ship already commissioned at baseline.';
-        node.effects = 'Baseline Access to DD Class Destroyer Ring Hull + +5% Fleet Shield Harmonics.';
+        node.effects = 'BASELINE UNLOCKED: DD Class Destroyer Ring Hull active at T=0 on City-Ship HQ.';
       } else if (node.id === 'mil-t8') {
         node.name = 'Yestiri Apex Resonance Battleship Matrix';
         node.effects = 'Unlocks BB Battleship with +25% Yestiri Late-Game Hull, Shield & Salvo Resonance.';
@@ -2232,14 +2639,25 @@ export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefini
       }
     } else if (facNorm === 'LIAAL') {
       if (node.id === 'mil-t1') {
-        node.name = 'Consortium Allied Proxy Procurement Charter';
-        node.effects = 'L-WS Light Warship (28-Salvo, 3 Volleys) active at baseline + Allied Shipyard Proxy Commissioning (10% fee to ally).';
+        node.name = 'Destroyer [DD] — Foreign Hull Bypass';
+        node.effects = 'BYPASSED: Liaal fields baseline L-WS Light Warships (28-Salvo); foreign DD hulls require Allied Proxy Shipyards.';
+      } else if (node.id === 'mil-t2') {
+        node.name = 'Light Cruiser [CL] — Foreign Hull Bypass';
+        node.effects = 'BYPASSED: Liaal unlocks native M-WS Medium Missile Freighters at Tier IV.';
       } else if (node.id === 'mil-t4') {
         node.name = 'M-WS Medium Freighter Warship (56-Salvo)';
+        node.code = 'LIAAL-MWS';
         node.effects = 'Unlocks M-WS Medium Warship (56-Missile Salvo, 168-Round Hold) in Medium Shipyards.';
+      } else if (node.id === 'mil-t6') {
+        node.name = 'Battlecruiser [BC] — Foreign Hull Bypass';
+        node.effects = 'BYPASSED: Liaal unlocks native H-WS Heavy Arsenal Freighters at Tier VIII.';
       } else if (node.id === 'mil-t8') {
         node.name = 'H-WS Heavy Arsenal Freighter (110-Salvo)';
+        node.code = 'LIAAL-HWS';
         node.effects = 'Unlocks H-WS Heavy Warship (110-Missile Salvo, 330-Round Hold) in Heavy Shipyards.';
+      } else if (node.id === 'mil-t10') {
+        node.name = 'Dreadnought [DN] — Foreign Hull Bypass';
+        node.effects = 'BYPASSED: Liaal peaks at Tier VIII H-WS Arsenal Ships; foreign Dreadnoughts require Allied Proxy Shipyards.';
       } else if (node.id === 'civ-t1' || node.id === 'civ-t3-sort' || node.id === 'civ-t5' || node.id === 'civ-t7' || node.id === 'civ-t9') {
         node.name = `Liaal Planetary Bio-Dome & Trade Ledger ${node.tier}`;
         node.effects = 'Colony Growth +50%, Cargo Capacity 200%, and Collier Rearm Throughput +50%';
@@ -2263,6 +2681,9 @@ export function getFactionTechCatalog(faction: string = 'NOVAN'): TechNodeDefini
 
     return node;
   });
+
+  FACTION_CATALOG_CACHE.set(facNorm, catalog);
+  return catalog;
 }
 
 /**
@@ -2275,9 +2696,6 @@ export function getBranchGridForFaction(
   faction: string = 'NOVAN'
 ): readonly (readonly (TechNodeDefinition | null)[])[] {
   const facKey = (faction || 'NOVAN').toUpperCase();
-  if (facKey === 'NOVAN') {
-    return STATIC_BRANCH_GRIDS[branch];
-  }
 
   let grids = FACTION_BRANCH_GRIDS_CACHE.get(facKey);
   if (!grids) {
@@ -2294,7 +2712,7 @@ export function getBranchGridForFaction(
       for (const node of branchNodes) {
         const tierIdx = Math.max(0, Math.min(9, node.tier - 1));
         const slotIdx = node.slot !== undefined ? node.slot : tierCounts[tierIdx];
-        if (slotIdx >= 0 && slotIdx < 4) {
+        if (slotIdx >= 0 && slotIdx < 4 && grid[tierIdx][slotIdx] === null) {
           grid[tierIdx][slotIdx] = node;
           tierCounts[tierIdx] = Math.max(tierCounts[tierIdx], slotIdx + 1);
         }

@@ -10,6 +10,10 @@ import {
   RESEARCH_CATALOG,
   TechNodeDefinition,
   HULL_UNLOCK_REQUIREMENTS,
+  isNodeDisabledForFaction,
+  isNodeBaselineForFaction,
+  resolveEffectivePrereqs,
+  getNode,
 } from './researchCatalog';
 import {
   SHIP_CONFIGS as CANONICAL_SHIP_CONFIGS,
@@ -1102,6 +1106,12 @@ export function resolveResearchNodeDiagnostics(
     branchStationName = 'HQ Research Tokens';
   }
 
+  const playerFaction: string =
+    state?.playerFaction ||
+    state?.factionId ||
+    state?.researchManager?.playerFaction ||
+    'NOVAN';
+
   const completedNodes: Set<string> =
     state?.unlockedTechs instanceof Set
       ? state.unlockedTechs
@@ -1109,7 +1119,40 @@ export function resolveResearchNodeDiagnostics(
       ? state.researchManager.completedNodes
       : new Set(Array.isArray(state?.unlockedTechs) ? state.unlockedTechs : []);
 
-  const isCompleted = completedNodes.has(node.id);
+  const isDisabledForFaction =
+    Boolean(node.isDisabledForFaction) || isNodeDisabledForFaction(node.id, playerFaction);
+  const isBaseline =
+    Boolean(node.isBaselineForFaction) || isNodeBaselineForFaction(node.id, playerFaction);
+  const isCompleted = completedNodes.has(node.id) || isBaseline;
+
+  // 0. Disabled / Bypassed for Faction
+  if (isDisabledForFaction) {
+    const reasonText =
+      node.disabledReason ||
+      'DOCTRINE BYPASS: This hull class is not used by your faction; downstream research automatically bypasses this node.';
+    return {
+      node,
+      tokens,
+      currentCapacity,
+      requiredCapacity,
+      isCompleted: false,
+      isResearching: false,
+      isPaused: false,
+      isAvailable: false,
+      statusTag: '[DOCTRINE BYPASS]',
+      statusColor: '#64748b',
+      failureReason: reasonText,
+      unlockRequirement: 'Downstream technologies automatically link past this bypassed node.',
+      costM: 0,
+      costO: 0,
+      deficitM: 0,
+      deficitO: 0,
+      gateType: 'RESEARCH',
+      status: 'UNBUILDABLE',
+      color: '#64748b',
+      reason: reasonText,
+    };
+  }
 
   // Check active research
   let isResearching = false;
@@ -1121,7 +1164,7 @@ export function resolveResearchNodeDiagnostics(
     isPaused = p.status === 'PAUSED_LACKING_CAPACITY';
   }
 
-  // 1. Completed
+  // 1. Completed (or Baseline Unlocked)
   if (isCompleted) {
     return {
       node,
@@ -1132,7 +1175,7 @@ export function resolveResearchNodeDiagnostics(
       isResearching: false,
       isPaused: false,
       isAvailable: false,
-      statusTag: '[SYNTHESIS COMPLETE]',
+      statusTag: isBaseline ? '[BASELINE DOCTRINE]' : '[SYNTHESIS COMPLETE]',
       statusColor: '#00ff88',
       failureReason: null,
       unlockRequirement: null,
@@ -1143,7 +1186,7 @@ export function resolveResearchNodeDiagnostics(
       gateType: 'READY',
       status: 'READY',
       color: '#00ff88',
-      reason: 'COMPLETED: ACTIVE PROTOCOL',
+      reason: isBaseline ? 'COMPLETED: BASELINE FACTION PROTOCOL' : 'COMPLETED: ACTIVE PROTOCOL',
     };
   }
 
@@ -1183,11 +1226,18 @@ export function resolveResearchNodeDiagnostics(
     };
   }
 
-  // 3. Node Prerequisites Gate
-  if (node.prereqs && node.prereqs.length > 0) {
-    for (const prereqId of node.prereqs) {
-      if (!completedNodes.has(prereqId)) {
-        const prereqNode = RESEARCH_CATALOG[prereqId];
+  // 3. Node Prerequisites Gate (faction-aware effective prereqs)
+  const effectivePrereqs =
+    node.isDisabledForFaction !== undefined && Array.isArray(node.prereqs)
+      ? node.prereqs
+      : resolveEffectivePrereqs(node.id, playerFaction).prereqs;
+
+  if (effectivePrereqs && effectivePrereqs.length > 0) {
+    for (const prereqId of effectivePrereqs) {
+      const prereqDone =
+        completedNodes.has(prereqId) || isNodeBaselineForFaction(prereqId, playerFaction);
+      if (!prereqDone) {
+        const prereqNode = getNode(prereqId, playerFaction) || RESEARCH_CATALOG[prereqId];
         const prereqName = prereqNode?.name || prereqId;
         const failureReason = `PREREQUISITE LOCKED: Requires prior technology ${prereqName}`;
         const unlockRequirement = `Synthesize ${prereqName} in the Technological Codex before unlocking this protocol`;

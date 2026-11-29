@@ -79,6 +79,9 @@ import {
   initiateSynchronizedFleetJump,
   stepShipJumpDrive,
   auditJumpViability,
+  calculateJumpCost as computeJumpCost,
+  isInterSystemJump as checkInterSystemJump,
+  isInsideInterdictionZone as checkInsideInterdictionZone,
 } from './jumpEngine';
 import { clampAngularSlew } from './kinematics';
 import { handleBuildShip, getShipyardParallelSlots, SHIP_CONFIGS, queueProduction } from './shipyardController';
@@ -1379,6 +1382,7 @@ export class SimulationEngine {
     }
 
     this.playerFaction = playerFaction;
+    this.researchManager.playerFaction = playerFaction;
     globalState.playerFaction = playerFaction;
     globalState.factionId = playerFaction;
     globalState.gameSetupConfig = this.gameSetupConfig;
@@ -1886,7 +1890,11 @@ export class SimulationEngine {
   }
 
   public isInsideInterdictionZone(pos: Vec2D): boolean {
-    return Math.hypot(pos.x, pos.y) <= this.ftlInterdictionRadius;
+    return checkInsideInterdictionZone(pos, this.ftlInterdictionRadius, this.systems);
+  }
+
+  public isInterSystemJump(origin: Vec2D, target: Vec2D): boolean {
+    return checkInterSystemJump(origin, target, this.systems);
   }
 
   /**
@@ -1960,12 +1968,12 @@ export class SimulationEngine {
     return null;
   }
 
-  public calculateJumpCost(origin: Vec2D, target: Vec2D): number {
-    // Baseline: Maximum possible system diameter (e.g., 2 * arenaRadius, ~60,000px) costs exactly 1,000 Hydrogen.
-    // Actual Cost = Math.ceil((targetDistance / systemDiameter) * 1000)
+  public calculateJumpCost(origin: Vec2D, target: Vec2D, ship?: ShipEntity): number {
+    // Same-system jumps use distance-based H2 cost (1,000 H2 per systemDiameter).
+    // Inter-system jumps (origin and target in different star systems) cost flat 40% of the ship's max fuel.
     const systemDiameter = this.solarSystem?.arenaRadius ? this.solarSystem.arenaRadius * 2.0 : 60000.0;
-    const dist = Math.hypot(target.x - origin.x, target.y - origin.y);
-    return Math.max(1, Math.ceil((dist / systemDiameter) * 1000.0));
+    const shipMaxFuel = ship ? (ship.h2FuelMax || ship.maxFuelH2 || 1000) : 1000;
+    return computeJumpCost(origin, target, systemDiameter, this.systems, shipMaxFuel);
   }
 
   public triggerCatastrophicDriveFailure(pos: Vec2D, shipName: string) {
@@ -2878,7 +2886,8 @@ export class SimulationEngine {
         this.ftlInterdictionRadius,
         this.solarSystem?.arenaRadius ? this.solarSystem.arenaRadius * 2.0 : 60000.0,
         (pos, name) => this.triggerCatastrophicDriveFailure(pos, name),
-        this.addLog.bind(this)
+        this.addLog.bind(this),
+        this.systems
       );
 
       if (

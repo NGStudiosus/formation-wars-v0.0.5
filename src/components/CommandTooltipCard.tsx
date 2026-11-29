@@ -12,7 +12,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { validateShipBuild } from '../simulation/shipyardController';
-import { TechNodeDefinition, calculateResearchTokens } from '../simulation/researchManager';
+import {
+  TechNodeDefinition,
+  calculateResearchTokens,
+  getFactionTechCatalog,
+  resolveEffectivePrereqs,
+} from '../simulation/researchManager';
 import {
   resolveShipyardDiagnostics,
   resolveStructureDiagnostics,
@@ -772,9 +777,12 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
         const node: TechNodeDefinition = payload.node;
         if (!node) return null;
 
+        const playerFaction = engine?.playerFaction || 'NOVAN';
         const tokens = calculateResearchTokens(engine);
-        const nodeState = engine.researchManager.getNodeStatus(node, tokens);
+        const nodeState = engine.researchManager.getNodeStatus(node, tokens, hqResources, playerFaction);
         const isHQ = node.branch === 'HEADQUARTERS';
+        const isDisabledFaction =
+          Boolean(node.isDisabledForFaction) || nodeState.status === 'DISABLED_FACTION';
 
         const currentCapacity =
           node.branch === 'MILITARY'
@@ -821,10 +829,38 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
             ? `${durationSeconds.toFixed(0)}s`
             : `${Math.floor(durationSeconds / 60)}m ${Math.round(durationSeconds % 60)}s`;
 
+        // Resolve effective prerequisites and direct dependents in this branch
+        const factionCatalog = getFactionTechCatalog(playerFaction);
+        const catalogMap = new Map<string, TechNodeDefinition>();
+        for (const item of factionCatalog) {
+          catalogMap.set(item.id, item);
+        }
+        const effectivePrereqs =
+          Array.isArray(node.prereqs)
+            ? node.prereqs
+            : resolveEffectivePrereqs(node.id, playerFaction).prereqs;
+        const bypassedIds =
+          Array.isArray(node.bypassedPrereqIds)
+            ? node.bypassedPrereqIds
+            : resolveEffectivePrereqs(node.id, playerFaction).bypassed;
+
+        const directDependents = factionCatalog.filter(
+          (n) =>
+            n.branch === node.branch &&
+            !n.isDisabledForFaction &&
+            Array.isArray(n.prereqs) &&
+            n.prereqs.includes(node.id)
+        );
+
         let statusText = '';
         let statusBadgeStyle = '';
-        if (nodeState.status === 'COMPLETED') {
-          statusText = 'COMPLETED: ACTIVE PROTOCOL';
+        if (isDisabledFaction) {
+          statusText = 'DOCTRINE BYPASS: INCOMPATIBLE FACTION HULL';
+          statusBadgeStyle = 'text-slate-300 bg-slate-900/90 border-slate-600 font-bold';
+        } else if (nodeState.status === 'COMPLETED') {
+          statusText = node.isBaselineForFaction
+            ? 'DOCTRINE BASELINE: PRE-UNLOCKED AT T=0'
+            : 'COMPLETED: ACTIVE PROTOCOL';
           statusBadgeStyle = 'text-emerald-300 bg-emerald-950/80 border-emerald-500/60';
         } else if (nodeState.status === 'RESEARCHING') {
           statusText = `RESEARCHING: ${nodeState.remainingSeconds.toFixed(1)}s Remaining [CLICK TO CANCEL & REFUND]`;
@@ -890,8 +926,77 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
               </span>
             </div>
 
+            {/* Prerequisite & Dependency Chain Diagnostics */}
+            {(effectivePrereqs.length > 0 || directDependents.length > 0 || bypassedIds.length > 0) && (
+              <div className="mb-2 p-1.5 rounded bg-slate-950/90 border border-slate-800/90 text-[9px] space-y-1">
+                {effectivePrereqs.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-amber-400 font-bold uppercase tracking-wider mr-0.5">
+                      REQUIRES:
+                    </span>
+                    {effectivePrereqs.map((reqId) => {
+                      const reqNode = catalogMap.get(reqId) || engine.researchManager.getNode(reqId, playerFaction);
+                      const isReqDone = engine.researchManager.isNodeCompleted(reqId, playerFaction);
+                      return (
+                        <span
+                          key={reqId}
+                          className={`px-1.5 py-0.5 rounded border font-mono font-bold flex items-center gap-1 ${
+                            isReqDone
+                              ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300'
+                              : 'bg-rose-950/80 border-rose-500/60 text-rose-300'
+                          }`}
+                        >
+                          <span>{isReqDone ? '✓' : '🔒'}</span>
+                          <span>
+                            T{reqNode?.tier ?? '?'} {reqNode?.name || reqId}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {bypassedIds.length > 0 && (
+                  <div className="text-amber-300/90 font-mono text-[8.5px]">
+                    ⚡ Auto-routed past incompatible faction node(s):{' '}
+                    {bypassedIds
+                      .map((bId) => catalogMap.get(bId)?.name || bId)
+                      .join(', ')}
+                  </div>
+                )}
+
+                {directDependents.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5 border-t border-slate-800/70">
+                    <span className="text-sky-400 font-bold uppercase tracking-wider mr-0.5">
+                      UNLOCKS:
+                    </span>
+                    {directDependents.map((dep) => (
+                      <span
+                        key={dep.id}
+                        className="px-1.5 py-0.2 rounded bg-sky-950/60 border border-sky-500/50 text-sky-200 font-mono"
+                      >
+                        T{dep.tier} {dep.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Faction Doctrine Bypass Box */}
+            {isDisabledFaction && (
+              <div className="mb-2 p-2 rounded border border-dashed border-slate-600 bg-slate-900/80 text-[10px] text-slate-300 space-y-1">
+                <div className="font-bold text-amber-300">
+                  REASON: {node.disabledReason || 'Incompatible with faction hull doctrine.'}
+                </div>
+                <div className="text-slate-400">
+                  Downstream technologies in this track automatically link to earlier prerequisites so your tech progression is never blocked.
+                </div>
+              </div>
+            )}
+
             {/* Lockout Diagnostic Alert Box */}
-            {nodeState.status === 'LOCKED' && (
+            {nodeState.status === 'LOCKED' && !isDisabledFaction && (
               <div
                 className="tooltip-alert-box"
                 style={{
@@ -919,11 +1024,11 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
                     ? isHQ
                       ? `Construct ${requiredCapacity - currentCapacity} additional research lab(s) of ANY type (MRS, CRO, or EXC) to generate required HQ tokens`
                       : `Construct ${node.tier - currentCapacity} additional ${branchStationName} via Builder or HQ Domestic menu`
-                    : `Complete prerequisite research nodes in Archive [R]`}
+                    : `Complete prerequisite research nodes highlighted in Amber on the Tech Tree`}
                 </div>
               </div>
             )}
-            {nodeState.status === 'UNAVAILABLE' && (
+            {nodeState.status === 'UNAVAILABLE' && !isDisabledFaction && (
               <div
                 className="tooltip-alert-box"
                 style={{
@@ -954,51 +1059,53 @@ export const CommandTooltipCard: React.FC<TacticalTooltipCardProps> = ({
             )}
 
             {/* Resource Cost & Live Deficits */}
-            <div className="grid grid-cols-2 gap-1.5 mb-2 text-[10px]">
-              <div
-                className={`p-1.5 rounded border transition-colors ${
-                  hasMetallicDeficit
-                    ? 'bg-rose-950/70 border-rose-500 text-rose-300 ring-1 ring-rose-500/50'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-300'
-                }`}
-              >
-                <div className={`text-[9px] ${hasMetallicDeficit ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>
-                  METALLIC COST:
+            {!isDisabledFaction && (
+              <div className="grid grid-cols-2 gap-1.5 mb-2 text-[10px]">
+                <div
+                  className={`p-1.5 rounded border transition-colors ${
+                    hasMetallicDeficit
+                      ? 'bg-rose-950/70 border-rose-500 text-rose-300 ring-1 ring-rose-500/50'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div className={`text-[9px] ${hasMetallicDeficit ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>
+                    METALLIC COST:
+                  </div>
+                  <div className="font-bold">
+                    {costM.toLocaleString()} MET{' '}
+                    {hasMetallicDeficit ? (
+                      <span className="text-rose-400 font-bold block mt-0.5">
+                        MISSING: -{(costM - hqResources.metallic).toLocaleString()} MET
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400 font-normal">[OK]</span>
+                    )}
+                  </div>
                 </div>
-                <div className="font-bold">
-                  {costM.toLocaleString()} MET{' '}
-                  {hasMetallicDeficit ? (
-                    <span className="text-rose-400 font-bold block mt-0.5">
-                      MISSING: -{(costM - hqResources.metallic).toLocaleString()} MET
-                    </span>
-                  ) : (
-                    <span className="text-emerald-400 font-normal">[OK]</span>
-                  )}
-                </div>
-              </div>
 
-              <div
-                className={`p-1.5 rounded border transition-colors ${
-                  hasOrganicDeficit
-                    ? 'bg-rose-950/70 border-rose-500 text-rose-300 ring-1 ring-rose-500/50'
-                    : 'bg-slate-950/70 border-slate-800 text-slate-300'
-                }`}
-              >
-                <div className={`text-[9px] ${hasOrganicDeficit ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>
-                  ORGANIC COST:
-                </div>
-                <div className="font-bold">
-                  {costO.toLocaleString()} ORG{' '}
-                  {hasOrganicDeficit ? (
-                    <span className="text-rose-400 font-bold block mt-0.5">
-                      MISSING: -{(costO - hqResources.organic).toLocaleString()} ORG
-                    </span>
-                  ) : (
-                    <span className="text-emerald-400 font-normal">[OK]</span>
-                  )}
+                <div
+                  className={`p-1.5 rounded border transition-colors ${
+                    hasOrganicDeficit
+                      ? 'bg-rose-950/70 border-rose-500 text-rose-300 ring-1 ring-rose-500/50'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <div className={`text-[9px] ${hasOrganicDeficit ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>
+                    ORGANIC COST:
+                  </div>
+                  <div className="font-bold">
+                    {costO.toLocaleString()} ORG{' '}
+                    {hasOrganicDeficit ? (
+                      <span className="text-rose-400 font-bold block mt-0.5">
+                        MISSING: -{(costO - hqResources.organic).toLocaleString()} ORG
+                      </span>
+                    ) : (
+                      <span className="text-emerald-400 font-normal">[OK]</span>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
+            )}
 
             {/* Operational Status */}
             <div

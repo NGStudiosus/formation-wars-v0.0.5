@@ -3052,9 +3052,10 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
 
         const isOriginInterdicted = engine.isInsideInterdictionZone(ship.pos);
         const isTargetInterdicted = engine.isInsideInterdictionZone(worldMouse);
+        const isInterSystem = engine.isInterSystemJump(ship.pos, worldMouse);
         const targetDist = Math.hypot(worldMouse.x - ship.pos.x, worldMouse.y - ship.pos.y);
-        const fuelCost = engine.calculateJumpCost(ship.pos, worldMouse);
-        const hasEnoughFuel = ship.h2Fuel >= fuelCost;
+        const fuelCost = engine.calculateJumpCost(ship.pos, worldMouse, ship);
+        const hasEnoughFuel = ship.h2Fuel + 1e-6 >= fuelCost;
         const isOnCooldown = (ship.jumpCooldownTimer ?? 0) > 0;
         const isSpooling = ship.jumpState === 'SPOOLING' || ship.jumpState === 'TRANSIT';
 
@@ -3147,7 +3148,11 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
         ctx.fillStyle = isValid ? '#38bdf8' : '#f87171';
         ctx.font = 'bold 10px monospace';
         ctx.textAlign = 'left';
-        ctx.fillText('[ FTL JUMP TARGETING VECTOR ]', cardX + 12, cardY + 18);
+        ctx.fillText(
+          isInterSystem ? '[ INTER-SYSTEM FTL JUMP (40% H2) ]' : '[ FTL JUMP TARGETING VECTOR ]',
+          cardX + 12,
+          cardY + 18
+        );
 
         // Subline: Distance
         ctx.font = '9px monospace';
@@ -3163,7 +3168,11 @@ export const TacticalCanvas: React.FC<TacticalCanvasProps> = ({
         ctx.fillText(`REQUIRED PROPELLANT:`, cardX + 12, cardY + 52);
         ctx.fillStyle = hasEnoughFuel ? '#34d399' : '#f87171';
         ctx.font = 'bold 9px monospace';
-        ctx.fillText(`${fuelCost}t H2  (${Math.round(ship.h2Fuel)}t in tanks)`, cardX + 155, cardY + 52);
+        ctx.fillText(
+          `${fuelCost}t H2${isInterSystem ? ' [40%]' : ''}  (${Math.round(ship.h2Fuel)}t in tanks)`,
+          cardX + 155,
+          cardY + 52
+        );
 
         // Status Banner
         let statusMsg = '';
